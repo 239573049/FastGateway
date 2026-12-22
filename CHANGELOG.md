@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [2.15.2] - 2026-12-22
+
+### 修复 Fixed
+
+- **Docker 镜像（HTTP/3 / QUIC）**：修复 chiseled 运行镜像缺少 `libmsquic` 运行时依赖 `libnuma.so.1` 导致 `QuicConnection.IsSupported` 返回 `false`（控制台提示「未检测到 libmsquic」）的问题；构建阶段同步打包 `libnuma1` 共享库，补充 `libmsquic.so -> libmsquic.so.2` 软链，并将 `LD_LIBRARY_PATH` 更新为 `/app:/usr/lib`。
+
+### 优化 Changed
+
+- **Docker 镜像体积**：排除 `libmsquic` 包中 chiseled 镜像不使用的 `libmsquic.lttng.so.*` 追踪库，减少镜像体积约 7.9 MB。
+
 ## [2.15.1] - 2026-12-22
 
 ### 新增 Added
