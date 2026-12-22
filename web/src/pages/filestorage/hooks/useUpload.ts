@@ -1,16 +1,16 @@
 import { useCallback, useRef, useState } from 'react';
-import { toast } from 'sonner';
 import {
   abortUpload,
   mergeFileChunks,
   uploadFile,
   uploadFileChunk,
 } from '@/services/FileStorageService';
+import { toast } from '@/utils/toast';
 
 export const CHUNK_SIZE = 5 * 1024 * 1024;
 /**
  * 超过这个大小走分片。管理端由 CreateSlimBuilder 创建且未覆盖 Kestrel
- * MaxRequestBodySize，默认上限 30MB —— 大文件必须分片，不是可选项。
+ * MaxRequestBodySize，默认上限 30MB，大文件必须分片。
  */
 export const CHUNK_THRESHOLD = 5 * 1024 * 1024;
 const MAX_CHUNK_RETRIES = 3;
@@ -59,6 +59,7 @@ const createUploadId = () =>
 export function useUpload({ onFileDone }: UseUploadOptions = {}) {
   const [tasks, setTasks] = useState<UploadTask[]>([]);
 
+  const tasksRef = useRef<UploadTask[]>([]);
   const queueRef = useRef<UploadTask[]>([]);
   const runningRef = useRef(false);
   const canceledRef = useRef<Set<string>>(new Set());
@@ -66,9 +67,20 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
   const doneRef = useRef(onFileDone);
   doneRef.current = onFileDone;
 
-  const patchTask = useCallback((id: string, patch: Partial<UploadTask>) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  const updateTasks = useCallback((updater: (prev: UploadTask[]) => UploadTask[]) => {
+    setTasks((prev) => {
+      const next = updater(prev);
+      tasksRef.current = next;
+      return next;
+    });
   }, []);
+
+  const patchTask = useCallback(
+    (id: string, patch: Partial<UploadTask>) => {
+      updateTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+    },
+    [updateTasks],
+  );
 
   const uploadOne = useCallback(
     async (task: UploadTask) => {
@@ -83,6 +95,7 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
         // 小文件走单请求，不产生服务端暂存目录
         if (task.totalChunks <= 1) {
           const res = await uploadFile(task.file, task.targetPath, task.drives);
+          if (canceledRef.current.has(task.id)) throw new UploadCanceled();
           if (!res?.success) throw new Error(res?.message || '上传失败');
           patchTask(task.id, { progress: 100, uploadedChunks: 1, status: 'success' });
           doneRef.current?.(task);
@@ -99,7 +112,7 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
           let lastError: unknown;
           let ok = false;
 
-          // 单片重试，网络抖动不用整个文件重来
+          // 单片重试（指数退避），网络抖动不用整个文件重来
           for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt += 1) {
             const controller = new AbortController();
             abortRef.current.set(task.id, controller);
@@ -148,6 +161,7 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
           task.id,
           task.totalChunks,
         );
+        if (canceledRef.current.has(task.id)) throw new UploadCanceled();
         if (!merged?.success) throw new Error(merged?.message || '合并失败');
 
         patchTask(task.id, { status: 'success', progress: 100 });
@@ -156,7 +170,7 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
         const canceled = error instanceof UploadCanceled || canceledRef.current.has(task.id);
         const message = error instanceof Error ? error.message : String(error);
 
-        // 取消或失败都通知服务端清掉暂存分片。best effort —— 失败了还有 24h 兜底清扫
+        // 取消或失败都通知服务端清掉暂存分片（best effort）
         if (task.totalChunks > 1) {
           void abortUpload(task.targetPath, task.drives, task.id).catch(() => undefined);
         }
@@ -167,8 +181,10 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
         });
 
         if (!canceled) {
-          toast.error(`${task.fileName} 上传失败: ${message}`);
+          toast.error(`${task.fileName} 上传失败`, message);
         }
+      } finally {
+        canceledRef.current.delete(task.id);
       }
     },
     [patchTask],
@@ -181,6 +197,7 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
       while (queueRef.current.length > 0) {
         const task = queueRef.current.shift()!;
         if (canceledRef.current.has(task.id)) {
+          canceledRef.current.delete(task.id);
           patchTask(task.id, { status: 'canceled' });
           continue;
         }
@@ -207,12 +224,12 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
         status: 'pending',
       }));
 
-      setTasks((prev) => [...prev, ...created]);
+      updateTasks((prev) => [...prev, ...created]);
       queueRef.current.push(...created);
       void drain();
       return created;
     },
-    [drain],
+    [updateTasks, drain],
   );
 
   const cancelTask = useCallback((id: string) => {
@@ -223,28 +240,32 @@ export function useUpload({ onFileDone }: UseUploadOptions = {}) {
   /** 整任务重试。旧暂存目录已被清理，必须换新 uploadId */
   const retryTask = useCallback(
     (id: string) => {
-      setTasks((prev) => {
-        const old = prev.find((t) => t.id === id);
-        if (!old) return prev;
-        const next: UploadTask = {
-          ...old,
-          id: createUploadId(),
-          uploadedChunks: 0,
-          progress: 0,
-          status: 'pending',
-          error: undefined,
-        };
-        queueRef.current.push(next);
-        void drain();
-        return prev.filter((t) => t.id !== id).concat(next);
-      });
+      const old = tasksRef.current.find((t) => t.id === id);
+      if (!old) return;
+      canceledRef.current.delete(id);
+      const next: UploadTask = {
+        ...old,
+        id: createUploadId(),
+        uploadedChunks: 0,
+        progress: 0,
+        status: 'pending',
+        error: undefined,
+      };
+      updateTasks((prev) => prev.filter((t) => t.id !== id).concat(next));
+      queueRef.current.push(next);
+      void drain();
     },
-    [drain],
+    [updateTasks, drain],
   );
 
   const clearFinished = useCallback(() => {
-    setTasks((prev) => prev.filter((t) => t.status !== 'success' && t.status !== 'canceled'));
-  }, []);
+    for (const task of tasksRef.current) {
+      if (task.status === 'success' || task.status === 'canceled') {
+        canceledRef.current.delete(task.id);
+      }
+    }
+    updateTasks((prev) => prev.filter((t) => t.status !== 'success' && t.status !== 'canceled'));
+  }, [updateTasks]);
 
   const activeCount = tasks.filter(
     (t) => t.status === 'pending' || t.status === 'uploading' || t.status === 'merging',

@@ -1,3 +1,1 @@
-#root {
-    @apply h-screen w-full;
-}
+/* App-level stylesheet intentionally kept minimal; layout and components use Arc tokens and CSS Modules. */

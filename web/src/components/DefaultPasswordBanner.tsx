@@ -1,40 +1,38 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle } from "lucide-react";
-
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert } from "@/components/arc/alert/alert";
 import { getAdminSecurityStatus } from "@/services/AuthorizationService";
 
+/**
+ * Displays a warning banner when the gateway is still using the default admin password.
+ * Fetches status once per mount and stays silent on network error.
+ */
 export function DefaultPasswordBanner() {
-  const [visible, setVisible] = useState(false);
+  const [usingDefault, setUsingDefault] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-
+    let disposed = false;
     getAdminSecurityStatus()
-      .then((res) => {
-        if (!cancelled) setVisible(res?.success === true && res.data?.usingDefaultPassword === true);
+      .then((response) => {
+        if (!disposed && response?.success) {
+          setUsingDefault(Boolean(response.data?.usingDefaultPassword));
+        }
       })
       .catch(() => {
-        // 获取失败时不展示，避免误报
+        // Silently ignore if endpoint unavailable
       });
 
     return () => {
-      cancelled = true;
+      disposed = true;
     };
   }, []);
 
-  if (!visible) return null;
+  if (!usingDefault) return null;
 
   return (
-    <Alert variant="destructive" className="mb-4">
-      <AlertTriangle />
-      <AlertTitle>正在使用默认管理员密码</AlertTitle>
-      <AlertDescription>
-        <p>
-          默认密码是公开的，任何人都能用它登录控制台。请设置环境变量 <code>PASSWORD</code>（或配置项{" "}
-          <code>Password</code>）后重启服务。
-        </p>
-      </AlertDescription>
+    <Alert tone="danger" title="当前仍在使用默认管理员密码">
+      请尽快通过环境变量 <code>PASSWORD</code> 设置高强度管理员密码并重启网关服务，避免控制台被未授权访问。
     </Alert>
   );
 }
+
+export default DefaultPasswordBanner;

@@ -1,0 +1,22 @@
+.list { display: grid; gap: 8px; width: 100%; margin: 0; padding: 0; list-style: none; }
+.row { position: relative; display: flex; min-width: 0; align-items: center; gap: 12px; min-height: 56px; border: 1px solid var(--border); border-radius: var(--radius-control); padding: 7px 16px 7px 7px; background: var(--surface); box-shadow: var(--shadow-resting); color: var(--foreground); user-select: none; }
+/* The lifted shadow lives on its own layer and fades in, so the row never repaints a growing shadow while it moves. */
+.row::after { position: absolute; inset: -1px; border-radius: inherit; box-shadow: var(--shadow-floating); content: ""; opacity: 0; pointer-events: none; transition: opacity var(--duration-standard) var(--ease-standard); }
+/* Reorder.Item writes z-index inline while dragging; a keyboard lift needs the same stacking. */
+.row[data-lifted] { z-index: 1 !important; }
+.row[data-lifted]::after { opacity: 1; transition-duration: var(--duration-fast); }
+button.handle { width: 44px; min-height: 44px; flex: none; cursor: grab; touch-action: none; }
+.row[data-lifted] .handle { cursor: grabbing; }
+.copy { display: grid; min-width: 0; gap: 2px; }
+.copy strong { overflow: hidden; font-size: var(--text-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.copy small { overflow: hidden; color: var(--text-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .row::after, .handle { transition: none; } }
+
+:root .row { padding: 7px var(--space-4) 7px 7px; gap: var(--space-2); box-shadow: none; }
+:root .row[data-lifted] { background: var(--accent-soft); border-color: var(--accent); }
+:root .row::after { display: none; }
+/* The handle's hover fill sits inside the row with an even 7px inset on three sides, its radius concentric with the row (14 - 1 border - 7 inset ≈ 6). */
+:root .row .handle { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: calc(var(--radius-control) - 8px); color: var(--text-muted); transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+@media (hover: hover) and (pointer: fine) { :root .row .handle:hover { color: var(--foreground); } }
+:root .row[data-lifted] .handle { color: var(--foreground); }
+:root .copy :is(strong, small) { white-space: normal; overflow-wrap: anywhere; }

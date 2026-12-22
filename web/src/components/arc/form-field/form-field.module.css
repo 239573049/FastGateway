@@ -1,0 +1,50 @@
+.field { display: grid; align-content: start; min-width: 0; }
+.label { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); color: var(--foreground); font-size: var(--text-sm); font-weight: 500; line-height: var(--leading-body); letter-spacing: var(--tracking-body); }
+.field[data-disabled] .label { color: var(--text-muted); }
+.marker { color: var(--text-muted); font-size: var(--text-xs); font-weight: 400; }
+
+/* Native controls take the same shape as Input, Textarea and Select, so a field looks the same with or without the wrapper. */
+.control { position: relative; display: grid; min-width: 0; }
+.control > :is(input, textarea, select) { box-sizing: border-box; width: 100%; min-width: 0; min-height: var(--control-height-md); margin: 0; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); color: var(--foreground); font: inherit; font-size: var(--text-sm); line-height: var(--leading-body); letter-spacing: var(--tracking-body); outline: none; transition: border-color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }
+.control > textarea { min-height: 104px; padding: var(--space-3); resize: vertical; }
+.control > select { padding-right: var(--space-10); appearance: none; cursor: pointer; }
+.control > select:has(option[value=""]:checked) { color: var(--text-muted); }
+.control > :is(input, textarea)::placeholder { color: var(--text-muted); }
+@media (hover: hover) and (pointer: fine) { .control > :is(input, textarea, select):hover:not(:disabled, :focus, [aria-invalid="true"]) { border-color: var(--text-muted); } }
+.control > :is(input, textarea, select):focus { border-color: var(--foreground); }
+.control > :is(input, textarea, select)[aria-invalid="true"] { border-color: var(--danger); }
+.control > :is(input, textarea, select):disabled { cursor: not-allowed; opacity: .55; background: var(--surface-muted); }
+/* A composed control that brings its own field, such as Select with label="", drops its empty label so FormField's label leads.
+   Its trigger takes the same border, focus and invalid states as the native controls. */
+.control label:empty { display: none; }
+.control [role="combobox"] { min-height: var(--control-height-md); border-color: var(--border-strong); border-radius: var(--radius-control); }
+@media (hover: hover) and (pointer: fine) { .control [role="combobox"]:hover:not([data-disabled], [aria-invalid="true"], :focus) { border-color: var(--text-muted); } }
+.control [role="combobox"]:is(:focus, [data-state="open"]) { border-color: var(--foreground); }
+.control [role="combobox"][aria-invalid="true"] { border-color: var(--danger); }
+.chevron { position: absolute; top: 50%; right: var(--space-3); color: var(--text-muted); pointer-events: none; transform: translateY(-50%); }
+
+/* The footer always holds one line, so a message appearing never pushes the form down. Longer messages open on a spring. */
+.footer { display: flex; align-items: flex-start; gap: var(--space-3); padding-top: var(--space-2); font-size: var(--text-xs); line-height: var(--leading-body); }
+.messageSlot { flex: 1; min-width: 0; min-height: calc(var(--text-xs) * 1.4); }
+.messageStack { display: grid; }
+.message { display: flex; grid-area: 1 / 1; align-items: flex-start; gap: 6px; min-width: 0; margin: 0; color: var(--text-muted); }
+/* Centers the 14px icon on the first 1.4 line of xs text. */
+.message > svg { flex: 0 0 auto; margin-top: calc((var(--text-xs) * 1.4 - 14px) / 2); }
+.message[data-tone="error"] { color: var(--danger); }
+.message[data-tone="success"] { color: var(--success); }
+.message > span { min-width: 0; overflow-wrap: anywhere; }
+
+.count { display: inline-flex; flex: 0 0 auto; align-items: baseline; color: var(--text-muted); font-variant-numeric: tabular-nums; transition: color var(--duration-fast) var(--ease-standard); }
+.count[data-state="near"] { color: var(--foreground); }
+.count[data-state="over"] { color: var(--danger); }
+.countValue { display: inline-flex; justify-content: flex-end; }
+.countMax { color: var(--text-muted); }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) { .control > :is(input, textarea, select), .count { transition: none; } }
+
+:root .control > :is(input, textarea, select) { font-size: var(--text-field); }
+:root .control > :is(input, textarea, select):focus:not([aria-invalid="true"]) { border-color: var(--link-accent); }
+@media (pointer: coarse), (max-width: 640px) {
+  :root .control > :is(input, select) { min-height: 44px; }
+}

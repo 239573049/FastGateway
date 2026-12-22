@@ -1,0 +1,15 @@
+.button { max-width: 100%; }
+/* Only the glyph takes the state color; the label stays in the foreground color. */
+.glyph { position: relative; display: grid; flex: none; place-items: center; color: inherit; transition: color var(--duration-fast) var(--ease-standard); }
+.glyph[data-state="copied"] { color: var(--copy-done, var(--success)); }
+.glyph[data-state="error"] { color: var(--danger); }
+.glyphLayer { display: grid; grid-area: 1 / 1; place-items: center; }
+.glyphLayer svg { display: block; overflow: visible; }
+
+/* Every word sits in one grid cell: invisible sizers hold the longest word's width, the visible word crossfades centered on top. */
+.label { display: inline-grid; min-width: 0; align-items: center; justify-items: start; white-space: nowrap; }
+.word { grid-area: 1 / 1; opacity: 0; transition: opacity var(--duration-fast) var(--ease-standard); }
+.word[data-visible="true"] { opacity: 1; }
+@media (pointer: coarse) { .button { min-width: 44px; min-height: 44px; } }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .word, .glyph { transition: none; } }

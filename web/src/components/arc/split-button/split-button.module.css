@@ -1,0 +1,32 @@
+.group { display: inline-flex; align-items: stretch; }
+.group .primary { border-start-end-radius: 0; border-end-end-radius: 0; }
+.group .trigger { border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 0; }
+.trigger::before { content: ""; position: absolute; inset: 18% auto 18% 0; width: 1px; background: currentColor; opacity: .25; }
+.chevron { transition: transform var(--duration-spring) var(--ease-spring); }
+.trigger[data-state="open"] .chevron { transform: rotate(180deg); }
+.icon { display: inline-flex; }
+/* The menu grows from the trigger edge: offset toward the trigger, scale from the Radix origin, fade quickly; it leaves faster than it arrives.
+   Transitions instead of keyframes, so a close that interrupts the open reverses from where the menu is instead of snapping to rest first. */
+.menu { --menu-x: 0px; --menu-y: -5px; z-index: 60; min-width: min(12rem, var(--radix-dropdown-menu-content-available-width)); max-width: var(--radix-dropdown-menu-content-available-width); padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface-raised); color: var(--foreground); box-shadow: var(--shadow-raised); transform-origin: var(--radix-dropdown-menu-content-transform-origin); transition: opacity var(--duration-fast) var(--ease-enter), transform var(--duration-spring) var(--ease-spring); }
+.menu[data-side="top"] { --menu-y: 5px; }
+.menu[data-side="left"] { --menu-x: 5px; --menu-y: 0px; }
+.menu[data-side="right"] { --menu-x: -5px; --menu-y: 0px; }
+@starting-style {
+  .menu[data-state="open"] { opacity: 0; transform: translate(var(--menu-x), var(--menu-y)) scale(.97); }
+}
+/* Radix unmounts when the exit animation ends, so a no-op keyframe times the exit while the transition does the visual work. */
+.menu[data-state="closed"] { opacity: 0; transform: translate(calc(var(--menu-x) * .5), calc(var(--menu-y) * .5)) scale(.985); transition: opacity var(--duration-instant) var(--ease-standard), transform var(--duration-instant) var(--ease-standard); animation: menu-exit var(--duration-instant) linear both; pointer-events: none; }
+/* Highlight follows the pointer and arrow keys instantly, like a native menu. */
+.item { display: flex; min-height: var(--control-height-sm); align-items: center; gap: 10px; padding: 0 11px; border-radius: calc(var(--radius-panel) - 6px); font-size: var(--text-sm); cursor: pointer; outline: none; }
+.item[data-highlighted] { background: var(--surface-muted); }
+.item[data-disabled] { cursor: default; opacity: .45; }
+.destructive { color: var(--danger); }
+.destructive[data-highlighted] { background: color-mix(in oklab, var(--danger) 8%, var(--surface)); }
+@keyframes menu-exit { to { --menu-exit: 1; } }
+@media (pointer: coarse) {
+  .group .trigger { width: 44px; }
+  .group button, .item { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chevron, .menu, .menu[data-state="closed"] { transition: none; animation: none; transform: none; }
+}

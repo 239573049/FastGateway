@@ -1,45 +1,56 @@
 ﻿import { useMemo, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ShieldAlert, ShieldX } from "lucide-react";
-import { Stagger, StaggerItem, SwapFade } from "@/components/motion";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { AreaChart } from "@/components/ui/area-chart";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/arc/badge/badge";
+import { DonutChart, type DonutChartDatum } from "@/components/arc/donut-chart/donut-chart";
+import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
+import { motionTokensV2 } from "@/components/arc/motion-tokens";
 import {
   getStatisticsOverview,
   getStatisticsRequests,
   getStatisticsTimeseries,
 } from "@/services/StatisticsService";
+import { useDashboardControl } from "../../context";
 import { usePolling } from "../../hooks/usePolling";
-import { useIsDark } from "../../hooks/useIsDark";
 import { useDashboardStore } from "../../store";
-import { DonutLegendList } from "../../shared/DonutLegendList";
-import { StatTile } from "../../shared/StatTile";
-import { MetricGroup } from "../../shared/MetricGroup";
-import { MetricDetail, type MetricId } from "../../shared/MetricDetail";
-import { ExpandableCard } from "../../shared/ExpandableCard";
 import {
   formatCount,
   formatPercent2,
+  formatSeriesFullTime,
   formatSeriesTime,
   type RequestLogItem,
   type StatisticsOverview,
   type TimeseriesPoint,
 } from "../../types";
+import { BlockedTable } from "../../shared/BlockedTable";
+import { KpiTile } from "../../shared/KpiTile";
+import { MetricDetail, type MetricId } from "../../shared/MetricDetail";
+import { StatusBanner } from "../../shared/StatusBanner";
+import styles from "./security.module.css";
 
-const BLOCK_LABELS: Record<number, string> = { 1: "黑名单", 2: "限流", 3: "白名单拒绝", 4: "地区封禁", 5: "机器人挑战", 6: "风控验证", 7: "风控封禁" };
+const SECURITY_METRICS: MetricId[] = [
+  "blocked",
+  "blockRate",
+  "blocked403",
+  "blocked429",
+  "attackIps",
+];
+
+function axisStep(len: number) {
+  if (len <= 7) return 1;
+  return Math.ceil(len / 7);
+}
 
 export default function SecurityTab() {
+  const reduced = !!useReducedMotion();
   const { range, host } = useDashboardStore();
-  const isDark = useIsDark();
+  const { paused, refreshNonce, reportUpdated } = useDashboardControl();
 
   const [overview, setOverview] = useState<StatisticsOverview | null>(null);
   const [series, setSeries] = useState<TimeseriesPoint[]>([]);
   const [blockedRequests, setBlockedRequests] = useState<RequestLogItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [metric, setMetric] = useState<MetricId | null>(null);
-  const [openBlocked, setOpenBlocked] = useState(false);
+  const [selectedMetric, setSelectedMetric] = useState<MetricId | null>(null);
 
   usePolling(
     async (signal) => {
@@ -48,6 +59,7 @@ export default function SecurityTab() {
         getStatisticsTimeseries(range, host, { signal }),
         getStatisticsRequests(range, { host, blocked: true, page: 1, pageSize: 10 }, { signal }),
       ]);
+      if (signal.aborted) return;
       const overviewData = (overviewRes as { data?: StatisticsOverview })?.data;
       const seriesData = (seriesRes as { data?: TimeseriesPoint[] })?.data;
       const blockedData = (blockedRes as { data?: { items?: RequestLogItem[] } })?.data;
@@ -55,209 +67,194 @@ export default function SecurityTab() {
       if (Array.isArray(seriesData)) setSeries(seriesData);
       if (Array.isArray(blockedData?.items)) setBlockedRequests(blockedData.items);
       setLoading(false);
+      reportUpdated(new Date());
     },
     30000,
-    [range, host]
+    [range, host, refreshNonce],
+    { enabled: !paused }
   );
 
-  const chartData = useMemo(
-    () =>
-      series.map((p) => ({
-        time: formatSeriesTime(p.time, range),
-        blocked: p.blocked,
-        error5xx: p.error5xx,
-      })),
-    [series, range]
+  const chartData = useMemo<LineChartDatum[]>(() => {
+    const step = axisStep(series.length);
+    return series.map((point, index) => ({
+      key: String(point.time),
+      label: formatSeriesFullTime(point.time, range),
+      axisLabel:
+        index === 0 || index === series.length - 1 || index % step === 0
+          ? formatSeriesTime(point.time, range)
+          : undefined,
+      values: {
+        blocked: point.blocked,
+        error5xx: point.error5xx,
+      },
+    }));
+  }, [series, range]);
+
+  const trendSeries = useMemo<LineChartSeries[]>(
+    () => [
+      { key: "blocked", label: "拦截", color: "var(--danger)", area: true },
+      { key: "error5xx", label: "5xx 错误", color: "var(--warning)", area: false },
+    ],
+    []
   );
 
-  const reasonItems = useMemo(() => {
+  const blockedPeak = useMemo(
+    () => series.reduce((acc, p) => Math.max(acc, p.blocked), 0),
+    [series]
+  );
+
+  // Distinct semantic colors for all three block reason slices.
+  const reasonData = useMemo<DonutChartDatum[]>(() => {
     const blocked403 = overview?.blocked403 ?? 0;
     const blocked429 = overview?.blocked429 ?? 0;
     const blockedBot = overview?.blockedBot ?? 0;
-    const total = blocked403 + blocked429;
-    if (total === 0) return [];
-    return [
-      { key: "其他策略 (403)", count: Math.max(0, blocked403 - blockedBot), percent: (Math.max(0, blocked403 - blockedBot) / total) * 100 },
-      { key: "机器人挑战 (403)", count: blockedBot, percent: (blockedBot / total) * 100 },
-      { key: "限流 (429)", count: blocked429, percent: (blocked429 / total) * 100 },
-    ].filter((x) => x.count > 0);
+    const otherPolicy = Math.max(0, blocked403 - blockedBot);
+
+    const slices: DonutChartDatum[] = [
+      {
+        key: "other-403",
+        label: "其他策略 (403)",
+        value: otherPolicy,
+        color: "var(--series-2)",
+      },
+      {
+        key: "bot-403",
+        label: "机器人挑战 (403)",
+        value: blockedBot,
+        color: "var(--warning)",
+      },
+      {
+        key: "rate-429",
+        label: "限流 (429)",
+        value: blocked429,
+        color: "var(--danger)",
+      },
+    ];
+    return slices.filter((slice) => slice.value > 0);
   }, [overview]);
 
-  const toggleMetric = (id: MetricId) => setMetric((prev) => (prev === id ? null : id));
-  const metricIds: MetricId[] = ["blocked", "blockRate", "blocked403", "blocked429", "attackIps"];
+  const toggleMetric = (id: MetricId) =>
+    setSelectedMetric((prev) => (prev === id ? null : id));
 
   return (
-    <Stagger className="space-y-4">
-      <StaggerItem>
-        <MetricGroup
-          title="安全态势"
-          columns="grid-cols-2 xl:grid-cols-5"
-          open={metric !== null && metricIds.includes(metric)}
-          detail={
-            metric && metricIds.includes(metric) ? (
+    <div className={styles.root}>
+      <StatusBanner overview={overview} />
+
+      <div className={styles.kpiSection}>
+        <div className={styles.kpiGrid5}>
+          <KpiTile
+            label="拦截次数"
+            value={formatCount(overview?.blocked ?? 0)}
+            tone="danger"
+            loading={loading}
+            selected={selectedMetric === "blocked"}
+            onClick={() => toggleMetric("blocked")}
+          />
+          <KpiTile
+            label="拦截率"
+            value={formatPercent2(overview?.blockRate ?? 0)}
+            tone="warning"
+            loading={loading}
+            selected={selectedMetric === "blockRate"}
+            onClick={() => toggleMetric("blockRate")}
+          />
+          <KpiTile
+            label="403 拦截"
+            value={formatCount(overview?.blocked403 ?? 0)}
+            tone="danger"
+            loading={loading}
+            selected={selectedMetric === "blocked403"}
+            onClick={() => toggleMetric("blocked403")}
+          />
+          <KpiTile
+            label="限流拦截"
+            value={formatCount(overview?.blocked429 ?? 0)}
+            tone="warning"
+            loading={loading}
+            selected={selectedMetric === "blocked429"}
+            onClick={() => toggleMetric("blocked429")}
+          />
+          <KpiTile
+            label="攻击 IP"
+            value={formatCount(overview?.attackIps ?? 0)}
+            tone="danger"
+            loading={loading}
+            selected={selectedMetric === "attackIps"}
+            onClick={() => toggleMetric("attackIps")}
+          />
+        </div>
+
+        <AnimatePresence initial={false}>
+          {selectedMetric && SECURITY_METRICS.includes(selectedMetric) ? (
+            <motion.div
+              key={selectedMetric}
+              initial={reduced ? false : { opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={
+                reduced ? { duration: 0 } : { duration: motionTokensV2.duration.fast }
+              }
+            >
               <MetricDetail
-                id={metric}
+                id={selectedMetric}
                 overview={overview}
                 series={series}
                 rankings={{}}
                 range={range}
                 host={host}
+                onClose={() => setSelectedMetric(null)}
               />
-            ) : null
-          }
-        >
-          <StatTile
-            label="拦截次数"
-            value={overview?.blocked ?? 0}
-            format={formatCount}
-            tone="danger"
-            loading={loading}
-            expandable
-            selected={metric === "blocked"}
-            onSelect={() => toggleMetric("blocked")}
-          />
-          <StatTile
-            label="拦截率"
-            value={overview?.blockRate ?? 0}
-            format={formatPercent2}
-            round={2}
-            loading={loading}
-            expandable
-            selected={metric === "blockRate"}
-            onSelect={() => toggleMetric("blockRate")}
-          />
-          <StatTile
-            label="403 拦截"
-            value={overview?.blocked403 ?? 0}
-            format={formatCount}
-            loading={loading}
-            expandable
-            selected={metric === "blocked403"}
-            onSelect={() => toggleMetric("blocked403")}
-          />
-          <StatTile
-            label="限流拦截"
-            value={overview?.blocked429 ?? 0}
-            format={formatCount}
-            loading={loading}
-            expandable
-            selected={metric === "blocked429"}
-            onSelect={() => toggleMetric("blocked429")}
-          />
-          <StatTile
-            label="攻击 IP"
-            value={overview?.attackIps ?? 0}
-            format={formatCount}
-            tone="danger"
-            loading={loading}
-            expandable
-            selected={metric === "attackIps"}
-            onSelect={() => toggleMetric("attackIps")}
-          />
-        </MetricGroup>
-      </StaggerItem>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </div>
 
-      <StaggerItem className="grid gap-4 xl:grid-cols-3">
-        <Card className="border-border/60 bg-card/80 shadow-sm xl:col-span-2">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm font-medium">
-              <ShieldAlert className="h-4 w-4 text-orange-500" />
-              拦截与 5xx 趋势
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="relative h-[220px] pt-0">
-            <SwapFade loading={loading} skeleton={<Skeleton className="h-full w-full" />} className="h-full">
-              <AreaChart
-                data={chartData}
-                categories={["blocked", "error5xx"]}
-                categoryLabels={{ blocked: "拦截", error5xx: "5xx 错误" }}
-                colors={[isDark ? "#d95926" : "#eb6834", "#d03b3b"]}
-                index="time"
-                valueFormatter={formatCount}
-              />
-            </SwapFade>
-          </CardContent>
-        </Card>
+      <div className={styles.chartsGrid}>
+        <section className={styles.card} aria-label="拦截与 5xx 趋势">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <ShieldAlert size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>拦截与 5xx 趋势</h2>
+            </div>
+            <Badge tone={blockedPeak > 0 ? "danger" : "neutral"} size="sm">
+              拦截峰值 {formatCount(blockedPeak)}
+            </Badge>
+          </div>
+          <LineChart
+            data={chartData}
+            series={trendSeries}
+            label="拦截与 5xx 趋势"
+            height={236}
+            loading={loading}
+            emptyLabel="当前时间范围暂无拦截或 5xx 趋势"
+            formatValue={(v) => formatCount(v)}
+            formatTick={(v) => formatCount(v)}
+            categoryLabel="时间"
+          />
+        </section>
 
-        <Card className="border-border/60 bg-card/80 shadow-sm">
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm font-medium">
-              <ShieldX className="h-4 w-4 text-red-500" />
-              拦截原因
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <DonutLegendList
-              title="按拦截来源"
-              items={reasonItems}
-              colors={[isDark ? "#9085e9" : "#4a3aa7", isDark ? "#c98500" : "#eda100"]}
-              loading={loading}
-            />
-          </CardContent>
-        </Card>
-      </StaggerItem>
+        <section className={styles.card} aria-label="拦截原因分布">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <ShieldX size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>拦截原因</h2>
+            </div>
+          </div>
+          <DonutChart
+            data={reasonData}
+            label="按拦截来源分布"
+            totalLabel="总拦截"
+            size={188}
+            thickness={22}
+            groupBelow={0}
+            maxSegments={4}
+            emptyLabel="当前范围无拦截记录"
+            formatValue={(v) => formatCount(v)}
+          />
+        </section>
+      </div>
 
-      <StaggerItem>
-        <ExpandableCard
-          title="最近被拦截请求"
-          icon={<ShieldX className="h-4 w-4 text-orange-500" />}
-          expanded={openBlocked}
-          onToggle={() => setOpenBlocked((v) => !v)}
-          detail={
-            blockedRequests.length > 4 ? (
-              <BlockedTable rows={blockedRequests.slice(4)} />
-            ) : (
-              <p className="px-1 py-2 text-xs text-muted-foreground">没有更多拦截记录</p>
-            )
-          }
-        >
-          <BlockedTable rows={blockedRequests.slice(0, 4)} empty="范围内没有拦截记录" />
-        </ExpandableCard>
-      </StaggerItem>
-    </Stagger>
-  );
-}
-
-function BlockedTable({ rows, empty }: { rows: RequestLogItem[]; empty?: string }) {
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow className="bg-muted/30 hover:bg-muted/30">
-          <TableHead>IP</TableHead>
-          <TableHead>归属地</TableHead>
-          <TableHead>路径</TableHead>
-          <TableHead className="w-[90px]">原因</TableHead>
-          <TableHead className="w-[80px]">状态</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.length === 0 ? (
-          <TableRow>
-            <TableCell colSpan={5} className="py-8 text-center text-xs text-muted-foreground">
-              {empty ?? "没有更多数据"}
-            </TableCell>
-          </TableRow>
-        ) : (
-          rows.map((row) => (
-            <TableRow key={row.id} className="hover:bg-muted/30">
-              <TableCell className="font-mono text-xs">{row.ip}</TableCell>
-              <TableCell className="text-xs">
-                {row.country}
-                {row.province ? ` · ${row.province}` : ""}
-              </TableCell>
-              <TableCell className="max-w-[180px] truncate font-mono text-xs" title={row.path}>
-                {row.path}
-              </TableCell>
-              <TableCell>
-                <Badge variant="outline" className="text-[10px]">
-                  {BLOCK_LABELS[row.blocked] ?? "拦截"}
-                </Badge>
-              </TableCell>
-              <TableCell className="tabular-nums text-xs">{row.status}</TableCell>
-            </TableRow>
-          ))
-        )}
-      </TableBody>
-    </Table>
+      <BlockedTable rows={blockedRequests} loading={loading} />
+    </div>
   );
 }

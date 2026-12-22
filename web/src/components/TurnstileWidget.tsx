@@ -49,7 +49,11 @@ const loadTurnstile = (): Promise<void> => {
         script.async = true;
         script.defer = true;
         script.onload = () => resolve();
-        script.onerror = () => reject(new Error('Turnstile 脚本加载失败'));
+        script.onerror = () => {
+            scriptPromise = null;
+            script.remove();
+            reject(new Error('Turnstile 脚本加载失败'));
+        };
         document.head.appendChild(script);
     });
 

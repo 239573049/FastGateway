@@ -1,0 +1,352 @@
+/* Certificates page Arc CSS Module */
+
+.guideWrap {
+  min-width: 0;
+}
+
+.guideList {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: var(--leading-body);
+}
+
+.guideStrong {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.toolbarCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.toolbarLeft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.searchWrap {
+  flex: 1 1 220px;
+  max-width: 340px;
+  min-width: 180px;
+}
+
+.filterField {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.filterLabel {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.toolbarRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.switchWrap {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height-md);
+}
+
+.pageSizeWrap {
+  width: 112px;
+}
+
+.tableHeaderMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.table thead th {
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.table thead th:first-child,
+.table tbody td:first-child {
+  padding-left: var(--space-5);
+}
+
+.table thead th:last-child,
+.table tbody td:last-child {
+  padding-right: var(--space-5);
+}
+
+.table thead th.alignRight,
+.table tbody td.alignRight {
+  text-align: right;
+}
+
+.table tbody tr {
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.table tbody tr:hover {
+  background: color-mix(in oklab, var(--surface-muted) 60%, transparent);
+}
+
+.table tbody td {
+  padding: var(--space-3) var(--space-4);
+  vertical-align: middle;
+  color: var(--foreground);
+}
+
+.domainCell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 200px;
+}
+
+.domainText {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--foreground);
+  word-break: break-all;
+}
+
+.emailText {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.mutedText {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.expiryCell {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+  white-space: nowrap;
+}
+
+.expiryDate {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.expiryDateExpired {
+  color: var(--danger);
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.skeletonBody {
+  padding: var(--space-5);
+  display: grid;
+  gap: var(--space-4);
+}
+
+.emptyBody {
+  padding: var(--space-10) var(--space-5);
+}
+
+.paginationRight {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Dialog sizing: override Arc default 400px cleanly */
+:global(:root) .dialogWide {
+  width: min(calc(100% - var(--space-8)), 540px);
+}
+
+:global(:root) .dialogMedium {
+  width: min(calc(100% - var(--space-8)), 480px);
+}
+
+.dialogBody {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.switchCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+}
+
+.switchMeta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.switchTitle {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.switchHint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.fieldGroup {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.fieldLabel {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.fieldHint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.summaryBox {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+}
+
+.summaryLabel {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.summaryValue {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--foreground);
+  word-break: break-all;
+}
+
+.summarySub {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.dnsRecords {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.dnsRow {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.dnsValueBox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+}
+
+.dnsCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--foreground);
+  word-break: break-all;
+}
+
+.dnsRetry {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-4) 0;
+}
+
+.iconInline {
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .toolbarCard {
+    align-items: stretch;
+  }
+
+  .toolbarLeft,
+  .toolbarRight {
+    width: 100%;
+    align-items: flex-start;
+  }
+
+  .searchWrap {
+    max-width: none;
+    flex-basis: 100%;
+  }
+}

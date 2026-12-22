@@ -1,13 +1,16 @@
 ﻿import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Loader2 } from "lucide-react";
-import { AreaChart } from "@/components/ui/area-chart";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { ArrowRight, X } from "lucide-react";
+import { Badge } from "@/components/arc/badge/badge";
+import { Button } from "@/components/arc/button/button";
+import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
+import { Skeleton } from "@/components/arc/skeleton/skeleton";
+import { BLOCK_LABELS } from "@/constants/security";
 import { getStatisticsRequests, type RankingType } from "@/services/StatisticsService";
-import { useIsDark } from "../hooks/useIsDark";
 import {
   formatCount,
+  formatMs,
+  formatSeriesFullTime,
   formatSeriesTime,
   type RankingItem,
   type RequestLogItem,
@@ -15,7 +18,9 @@ import {
   type StatRange,
   type TimeseriesPoint,
 } from "../types";
+import type { OpsLatencySnapshot } from "./OpsStrip";
 import { RankList } from "./RankList";
+import styles from "./MetricDetail.module.css";
 
 export type MetricId =
   | "requests"
@@ -36,22 +41,38 @@ type Rankings = Partial<Record<RankingType, RankingItem[]>>;
 
 const COPY: Record<MetricId, { title: string; hint: string }> = {
   requests: { title: "请求趋势与受访页面", hint: "范围内全部 HTTP 请求，含资源与接口。" },
-  pv: { title: "访问次数（PV）", hint: "按页面浏览计次，同一访客多次打开会累计。" },
-  uv: { title: "独立访客（UV）", hint: "按访客标识去重后的人数。" },
+  pv: { title: "访问次数（PV）趋势", hint: "按页面浏览计次，同一访客多次打开会累计。" },
+  uv: { title: "独立访客（UV）", hint: "按访客标识去重后的独立访问人数。" },
   ip: { title: "独立 IP", hint: "按源 IP 去重，适合观察出口与爬虫集中度。" },
-  error4xx: { title: "4xx 状态码与路径", hint: "客户端错误，常见为 404 / 401 / 403。" },
-  error4xxRate: { title: "4xx 错误率", hint: "4xx 次数 / 总请求。偏高通常是错误入口或扫描。" },
-  error5xx: { title: "5xx 上游故障", hint: "网关或上游返回 5xx，需要立刻核对健康检查。" },
-  avgMs: { title: "平均耗时", hint: "范围内请求平均 elapsed。突发升高看 5xx 与慢路径。" },
-  blocked: { title: "拦截明细", hint: "黑名单、限流等策略实际挡住的请求。" },
-  blockRate: { title: "拦截率", hint: "拦截次数 / 总请求。" },
-  attackIps: { title: "攻击 IP", hint: "统计窗口内被拦截过的源 IP，以及最近的拦截记录。" },
-  blocked403: { title: "403 / 访问控制", hint: "策略或机器人保护返回 403 的拦截。" },
-  blocked429: { title: "限流拦截", hint: "触发 Rate Limit 返回 429 的请求。" },
+  error4xx: { title: "4xx 客户端错误", hint: "常见为 404 / 401 / 403，可结合状态码分布定位错误入口。" },
+  error4xxRate: { title: "4xx 错误率", hint: "4xx 错误次数除以总请求量。" },
+  error5xx: { title: "5xx 服务端错误", hint: "网关或上游返回 5xx，建议核对上游健康检查。" },
+  avgMs: { title: "响应耗时概览", hint: "结合统计窗口平均耗时与实时 P95 / P99 分位指标。" },
+  blocked: { title: "拦截明细与趋势", hint: "黑名单、限流、机器人挑战等策略实际拦下的请求。" },
+  blockRate: { title: "拦截率", hint: "拦截次数除以总请求量。" },
+  attackIps: { title: "攻击 IP 态势", hint: "统计窗口内触发拦截的源 IP 及最新拦截记录。" },
+  blocked403: { title: "403 策略拦截", hint: "访问控制策略或机器人挑战返回的 403 拦截。" },
+  blocked429: { title: "限流拦截（429）", hint: "触发 Rate Limit 返回 429 的请求。" },
 };
 
 function filterStatus(items: RankingItem[] | undefined, prefix: string) {
   return (items ?? []).filter((x) => String(x.key).startsWith(prefix));
+}
+
+function axisStep(len: number) {
+  if (len <= 6) return 1;
+  return Math.ceil(len / 6);
+}
+
+interface MetricDetailProps {
+  id: MetricId;
+  overview: StatisticsOverview | null;
+  series: TimeseriesPoint[];
+  rankings: Rankings;
+  range: StatRange;
+  host?: string;
+  latency?: OpsLatencySnapshot | null;
+  onClose?: () => void;
 }
 
 export function MetricDetail({
@@ -61,233 +82,294 @@ export function MetricDetail({
   rankings,
   range,
   host,
-}: {
-  id: MetricId;
-  overview: StatisticsOverview | null;
-  series: TimeseriesPoint[];
-  rankings: Rankings;
-  range: StatRange;
-  host?: string;
-}) {
-  const isDark = useIsDark();
+  latency,
+  onClose,
+}: MetricDetailProps) {
   const navigate = useNavigate();
   const meta = COPY[id];
-  const chartData = useMemo(
-    () =>
-      series.map((p) => ({
-        time: formatSeriesTime(p.time, range),
-        requests: p.requests,
-        blocked: p.blocked,
-        error4xx: p.error4xx,
-        error5xx: p.error5xx,
-      })),
-    [series, range]
-  );
 
-  const needBlockedLogs =
-    id === "blocked" || id === "blockRate" || id === "blocked403" || id === "blocked429" || id === "attackIps";
+  const isSecurityMetric =
+    id === "blocked" ||
+    id === "blockRate" ||
+    id === "blocked403" ||
+    id === "blocked429" ||
+    id === "attackIps";
 
   const [logs, setLogs] = useState<RequestLogItem[]>([]);
-  const [loadingExtra, setLoadingExtra] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(false);
 
   useEffect(() => {
+    if (!isSecurityMetric) return;
     let live = true;
-    if (!needBlockedLogs) return;
-
-    setLoadingExtra(true);
-    const tasks: Promise<void>[] = [];
-
-    if (needBlockedLogs) {
-      tasks.push(
-        getStatisticsRequests(range, { host, blocked: true, page: 1, pageSize: 6 }).then((res) => {
-          if (!live) return;
-          const items = Array.isArray((res as { data?: { items?: RequestLogItem[] } })?.data?.items)
-            ? (res as { data: { items: RequestLogItem[] } }).data.items
-            : [];
-          setLogs(items);
-        })
-      );
-    }
-
-    Promise.all(tasks)
-      .catch(() => undefined)
+    const controller = new AbortController();
+    setLoadingLogs(true);
+    getStatisticsRequests(
+      range,
+      { host, blocked: true, page: 1, pageSize: 6 },
+      { signal: controller.signal }
+    )
+      .then((res) => {
+        if (!live) return;
+        const data = (res as { data?: { items?: RequestLogItem[] } })?.data;
+        setLogs(Array.isArray(data?.items) ? data.items : []);
+      })
+      .catch(() => {
+        // Ignore aborted or transient fetch errors inside inspector
+      })
       .finally(() => {
-        if (live) setLoadingExtra(false);
+        if (live) setLoadingLogs(false);
       });
-
     return () => {
       live = false;
+      controller.abort();
     };
-  }, [id, range, host, needBlockedLogs]);
+  }, [id, range, host, isSecurityMetric]);
+
+  const { chartData, chartSeries, chartLabel, referenceNote } = useMemo(() => {
+    const step = axisStep(series.length);
+    let key: keyof TimeseriesPoint = "requests";
+    let label = "请求趋势";
+    let sLabel = "请求";
+    let color = "var(--accent)";
+    let note: string | null = null;
+
+    if (id === "pv") {
+      key = "pageViews";
+      label = "PV 趋势";
+      sLabel = "页面浏览（PV）";
+      color = "var(--series-1)";
+    } else if (id === "uv" || id === "ip") {
+      key = "requests";
+      label = "总请求趋势（参考）";
+      sLabel = "总请求（参考）";
+      color = "var(--accent)";
+      note = "当前趋势图展示总请求量作为参考上下文。";
+    } else if (id === "error4xx" || id === "error4xxRate") {
+      key = "error4xx";
+      label = "4xx 错误趋势";
+      sLabel = "4xx 错误";
+      color = "var(--warning)";
+    } else if (id === "error5xx") {
+      key = "error5xx";
+      label = "5xx 错误趋势";
+      sLabel = "5xx 错误";
+      color = "var(--danger)";
+    } else if (isSecurityMetric && id !== "attackIps") {
+      key = "blocked";
+      label = "拦截趋势";
+      sLabel = "拦截";
+      color = "var(--danger)";
+    }
+
+    const data: LineChartDatum[] = series.map((point, index) => ({
+      key: String(point.time),
+      label: formatSeriesFullTime(point.time, range),
+      axisLabel:
+        index === 0 || index === series.length - 1 || index % step === 0
+          ? formatSeriesTime(point.time, range)
+          : undefined,
+      values: { [key]: Number(point[key]) || 0 },
+    }));
+
+    const seriesCfg: LineChartSeries[] = [
+      { key, label: sLabel, color, area: true },
+    ];
+
+    return { chartData: data, chartSeries: seriesCfg, chartLabel: label, referenceNote: note };
+  }, [series, range, id, isSecurityMetric]);
 
   const status4xx = filterStatus(rankings.status, "4");
   const status5xx = filterStatus(rankings.status, "5");
-  const requestColor = isDark ? "#3987e5" : "#2a78d6";
-  const warnColor = isDark ? "#c98500" : "#eda100";
-  const dangerColor = isDark ? "#d95926" : "#eb6834";
-
-  const showTrafficChart = id === "requests" || id === "pv" || id === "uv" || id === "ip" || id === "avgMs";
-  const show4xxChart = id === "error4xx" || id === "error4xxRate";
-  const show5xxChart = id === "error5xx";
-  const showBlockChart = id === "blocked" || id === "blockRate" || id === "blocked403" || id === "blocked429";
 
   return (
-    <div className="space-y-3 p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="text-sm font-medium">{meta.title}</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">{meta.hint}</p>
+    <div className={styles.panel} role="region" aria-label={meta.title}>
+      <div className={styles.header}>
+        <div className={styles.titleGroup}>
+          <h3 className={styles.title}>{meta.title}</h3>
+          <p className={styles.hint}>{meta.hint}</p>
         </div>
-        {(id === "attackIps" || showBlockChart) && (
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => navigate("/security/overview")}>
-            打开安全中心
-            <ArrowRight className="ml-1 h-3.5 w-3.5" />
-          </Button>
-        )}
+        <div className={styles.headerActions}>
+          {isSecurityMetric ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate("/security/overview")}
+            >
+              打开安全中心
+              <ArrowRight size={14} aria-hidden="true" />
+            </Button>
+          ) : null}
+          {onClose ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
+              aria-label="收起详情"
+              onClick={onClose}
+            >
+              <X size={15} aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
-        <div className="relative h-[160px] min-w-0">
-          {showTrafficChart && (
-            <AreaChart
-              data={chartData}
-              categories={["requests"]}
-              categoryLabels={{ requests: "请求" }}
-              colors={[requestColor]}
-              index="time"
-              valueFormatter={formatCount}
-              markPeak
-            />
-          )}
-          {show4xxChart && (
-            <AreaChart
-              data={chartData}
-              categories={["error4xx"]}
-              categoryLabels={{ error4xx: "4xx" }}
-              colors={[warnColor]}
-              index="time"
-              valueFormatter={formatCount}
-              markPeak
-            />
-          )}
-          {show5xxChart && (
-            <AreaChart
-              data={chartData}
-              categories={["error5xx"]}
-              categoryLabels={{ error5xx: "5xx" }}
-              colors={["#d03b3b"]}
-              index="time"
-              valueFormatter={formatCount}
-              markPeak
-            />
-          )}
-          {showBlockChart && (
-            <AreaChart
-              data={chartData}
-              categories={["blocked"]}
-              categoryLabels={{ blocked: "拦截" }}
-              colors={[dangerColor]}
-              index="time"
-              valueFormatter={formatCount}
-              markPeak
-            />
-          )}
-          {id === "attackIps" && (
-            <div className="flex h-full flex-col justify-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-3">
-              <div className="flex items-baseline justify-between text-sm">
-                <span className="text-muted-foreground">攻击 IP</span>
-                <span className="font-semibold tabular-nums">{formatCount(overview?.attackIps ?? 0)}</span>
+      <div className={styles.grid}>
+        <div className={styles.chartBox}>
+          {id === "avgMs" ? (
+            <div className={styles.summaryGrid}>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>窗口均值</span>
+                <span className={styles.summaryValue}>
+                  {formatMs(overview?.avgElapsedMs ?? 0)}
+                </span>
               </div>
-              <div className="flex items-baseline justify-between text-sm">
-                <span className="text-muted-foreground">拦截</span>
-                <span className="font-semibold tabular-nums">
-                  {formatCount(overview?.blocked ?? 0)}
-                  <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    403 {formatCount(overview?.blocked403 ?? 0)} · 机器人 {formatCount(overview?.blockedBot ?? 0)} · 429 {formatCount(overview?.blocked429 ?? 0)}
-                  </span>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>实时 Avg</span>
+                <span className={styles.summaryValue}>
+                  {latency ? formatMs(latency.avg) : "-"}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>实时 P95</span>
+                <span className={styles.summaryValue}>
+                  {latency ? formatMs(latency.p95) : "-"}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>实时 P99</span>
+                <span className={styles.summaryValue}>
+                  {latency ? formatMs(latency.p99) : "-"}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>最小</span>
+                <span className={styles.summaryValue}>
+                  {latency ? formatMs(latency.min) : "-"}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>最大</span>
+                <span className={styles.summaryValue}>
+                  {latency ? formatMs(latency.max) : "-"}
                 </span>
               </div>
             </div>
+          ) : id === "attackIps" ? (
+            <div className={styles.summaryGrid}>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>攻击 IP</span>
+                <span className={styles.summaryValue}>
+                  {formatCount(overview?.attackIps ?? 0)}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>总拦截</span>
+                <span className={styles.summaryValue}>
+                  {formatCount(overview?.blocked ?? 0)}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>403 策略</span>
+                <span className={styles.summaryValue}>
+                  {formatCount(overview?.blocked403 ?? 0)}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>机器人挑战</span>
+                <span className={styles.summaryValue}>
+                  {formatCount(overview?.blockedBot ?? 0)}
+                </span>
+              </div>
+              <div className={styles.summaryCell}>
+                <span className={styles.summaryLabel}>限流 (429)</span>
+                <span className={styles.summaryValue}>
+                  {formatCount(overview?.blocked429 ?? 0)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <>
+              {referenceNote ? <p className={styles.muted}>{referenceNote}</p> : null}
+              <LineChart
+                data={chartData}
+                series={chartSeries}
+                label={chartLabel}
+                height={176}
+                legend={false}
+                emptyLabel="当前范围暂无趋势数据"
+                formatValue={(value) => formatCount(value)}
+                formatTick={(value) => formatCount(value)}
+              />
+            </>
           )}
         </div>
 
-        <div className="min-w-0 space-y-3">
-          {(showTrafficChart || show4xxChart) && (
+        <div className={styles.sideBox}>
+          {!isSecurityMetric && id !== "error5xx" ? (
             <RankList
               items={rankings.path ?? []}
               maxRows={5}
-              color={show4xxChart ? warnColor : requestColor}
+              emptyText="暂无受访路径数据"
+              barColor={id === "error4xx" || id === "error4xxRate" ? "var(--warning)" : "var(--accent)"}
             />
-          )}
-          {show5xxChart && (
-            <RankList items={status5xx} maxRows={5} color="#d03b3b" emptyText="范围内没有 5xx" />
-          )}
-          {show4xxChart && status4xx.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {status4xx.slice(0, 6).map((item) => (
-                <Badge key={item.key} variant="outline" className="font-mono text-[11px] font-normal">
-                  {item.key} · {formatCount(item.count)}
-                </Badge>
-              ))}
+          ) : null}
+
+          {id === "error4xx" || id === "error4xxRate" ? (
+            <div className={styles.badgeRow}>
+              {status4xx.length > 0 ? (
+                status4xx.slice(0, 6).map((item) => (
+                  <Badge key={item.key} tone="warning" size="sm">
+                    {item.key} · {formatCount(item.count)}
+                  </Badge>
+                ))
+              ) : (
+                <p className={styles.muted}>范围内未检测到 4xx 状态码</p>
+              )}
             </div>
-          )}
-          {showBlockChart && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap gap-1.5">
-                <Badge variant="outline" className="font-normal">
-                  403 拦截 {formatCount(overview?.blocked403 ?? 0)}
+          ) : null}
+
+          {id === "error5xx" ? (
+            <RankList
+              items={status5xx}
+              maxRows={5}
+              emptyText="范围内没有 5xx 状态码"
+              barColor="var(--danger)"
+            />
+          ) : null}
+
+          {isSecurityMetric ? (
+            <>
+              <div className={styles.badgeRow}>
+                <Badge tone="danger" size="sm">
+                  403 策略 {formatCount(overview?.blocked403 ?? 0)}
                 </Badge>
-                <Badge variant="outline" className="font-normal">
+                <Badge tone="info" size="sm">
                   机器人挑战 {formatCount(overview?.blockedBot ?? 0)}
                 </Badge>
-                <Badge variant="outline" className="font-normal">
-                  限流 {formatCount(overview?.blocked429 ?? 0)}
+                <Badge tone="warning" size="sm">
+                  限流 429 {formatCount(overview?.blocked429 ?? 0)}
                 </Badge>
               </div>
-              {loadingExtra ? (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  加载最近拦截…
-                </div>
+              {loadingLogs ? (
+                <Skeleton lines={4} label="正在加载最近拦截" />
               ) : logs.length === 0 ? (
-                <p className="text-xs text-muted-foreground">范围内没有拦截记录</p>
+                <p className={styles.muted}>当前时间范围内没有拦截记录</p>
               ) : (
-                <ul className="space-y-1.5">
+                <ul className={styles.logList}>
                   {logs.map((row) => (
-                    <li key={row.id} className="flex items-center justify-between gap-2 text-xs">
-                      <code className="min-w-0 truncate font-mono">{row.path}</code>
-                      <span className="shrink-0 tabular-nums text-muted-foreground">
-                        {row.ip} · {row.status}
+                    <li key={row.id} className={styles.logItem}>
+                      <span className={styles.logPath} title={row.path}>
+                        {row.ip} · {row.path}
+                      </span>
+                      <span className={styles.logMeta}>
+                        {BLOCK_LABELS[row.blocked] ?? "拦截"} ({row.status})
                       </span>
                     </li>
                   ))}
                 </ul>
               )}
-            </div>
-          )}
-          {id === "attackIps" && (
-            <div>
-              {loadingExtra ? (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  加载最近拦截…
-                </div>
-              ) : logs.length === 0 ? (
-                <p className="text-xs text-muted-foreground">范围内没有拦截记录</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {logs.map((row) => (
-                    <li key={row.id} className="flex items-center justify-between gap-2 text-xs">
-                      <code className="font-mono">{row.ip}</code>
-                      <span className="min-w-0 truncate text-muted-foreground">
-                        {row.path} · {row.status}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
+            </>
+          ) : null}
         </div>
       </div>
     </div>

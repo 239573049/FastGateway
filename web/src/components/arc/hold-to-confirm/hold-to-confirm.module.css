@@ -1,0 +1,20 @@
+.press { display: inline-flex; max-width: 100%; }
+.press .button { --hold-fill: var(--accent); --hold-on-fill: var(--accent-foreground); -webkit-touch-callout: none; }
+.press .button > span { position: static; }
+@media (pointer: coarse) { .press .button { min-height: 44px; } }
+.button[data-tone="danger"] { color: var(--danger); --hold-fill: var(--danger); --hold-on-fill: var(--background); border-color: color-mix(in oklab, var(--danger) 32%, var(--border)); }
+.button[data-tone="neutral"] { --hold-fill: var(--foreground); --hold-on-fill: var(--background); --hold-border: var(--border-strong); }
+.press .button[aria-disabled="true"] { cursor: default; opacity: 1; }
+.button:disabled { cursor: not-allowed; opacity: .5; }
+.face { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
+/* Covers the border too, and keeps its own rounded corners; the clip only ever cuts a straight leading edge. */
+.fill { position: absolute; inset: -1px; display: flex; align-items: center; justify-content: center; border-radius: var(--radius-control); background: var(--hold-fill); color: var(--hold-on-fill); pointer-events: none; }
+.iconSlot { display: grid; width: 18px; height: 18px; flex: none; place-items: center; }
+.iconPhase { display: grid; grid-area: 1 / 1; place-items: center; }
+.iconPhase svg { width: 18px; height: 18px; }
+/* Clips the outgoing label while the frame narrows, with room for the rise and the soft blur. */
+.labelFrame { position: relative; display: inline-flex; min-width: 0; clip-path: inset(-.6em -3px); }
+.label { display: block; white-space: nowrap; }
+.measure { position: absolute; top: 0; left: 0; visibility: hidden; white-space: nowrap; pointer-events: none; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .button { transition: none; } }

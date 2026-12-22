@@ -1,73 +1,112 @@
-import { createContext, useContext, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  ACCENT_OPTIONS,
+  ThemeContext,
+  type AccentName,
+  type ResolvedTheme,
+  type ThemePreference,
+} from "./theme-context";
 
-type Theme = "dark" | "light" | "system"
-
-type ThemeProviderProps = {
-  children: React.ReactNode
-  defaultTheme?: Theme
-  storageKey?: string
+interface ThemeProviderProps {
+  children: ReactNode;
+  defaultTheme?: ThemePreference;
+  defaultAccent?: AccentName;
+  storageKey?: string;
+  accentStorageKey?: string;
 }
 
-type ThemeProviderState = {
-  theme: Theme
-  setTheme: (theme: Theme) => void
+function resolveSystemTheme(): ResolvedTheme {
+  if (typeof window === "undefined") return "light";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-const initialState: ThemeProviderState = {
-  theme: "system",
-  setTheme: () => null,
+function readStoredTheme(storageKey: string, fallback: ThemePreference): ThemePreference {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const stored = localStorage.getItem(storageKey);
+    if (stored === "light" || stored === "dark" || stored === "system") {
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return fallback;
 }
 
-const ThemeProviderContext = createContext<ThemeProviderState>(initialState)
+function readStoredAccent(storageKey: string, fallback: AccentName): AccentName {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const stored = localStorage.getItem(storageKey) as AccentName | null;
+    if (stored && ACCENT_OPTIONS.some((o) => o.value === stored)) {
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return fallback;
+}
 
 export function ThemeProvider({
   children,
   defaultTheme = "system",
-  storageKey = "vite-ui-theme",
-  ...props
+  defaultAccent = "blue",
+  storageKey = "fastgateway-theme",
+  accentStorageKey = "fastgateway-accent",
 }: ThemeProviderProps) {
-  const [theme, setTheme] = useState<Theme>(
-    () => (localStorage.getItem(storageKey) as Theme) || defaultTheme
-  )
+  const [theme, setThemeState] = useState<ThemePreference>(() =>
+    readStoredTheme(storageKey, defaultTheme)
+  );
+  const [accent, setAccentState] = useState<AccentName>(() =>
+    readStoredAccent(accentStorageKey, defaultAccent)
+  );
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => resolveSystemTheme());
 
   useEffect(() => {
-    const root = window.document.documentElement
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setSystemTheme(event.matches ? "dark" : "light");
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
-    root.classList.remove("light", "dark")
+  const resolvedTheme: ResolvedTheme = theme === "system" ? systemTheme : theme;
 
-    if (theme === "system") {
-      const systemTheme = window.matchMedia("(prefers-color-scheme: dark)")
-        .matches
-        ? "dark"
-        : "light"
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = resolvedTheme;
+    root.dataset.accent = accent;
+    root.classList.toggle("dark", resolvedTheme === "dark");
+  }, [resolvedTheme, accent]);
 
-      root.classList.add(systemTheme)
-      return
-    }
-
-    root.classList.add(theme)
-  }, [theme])
-
-  const value = {
-    theme,
-    setTheme: (theme: Theme) => {
-      localStorage.setItem(storageKey, theme)
-      setTheme(theme)
+  const setTheme = useCallback(
+    (next: ThemePreference) => {
+      try {
+        localStorage.setItem(storageKey, next);
+      } catch {
+        // Ignore storage errors
+      }
+      setThemeState(next);
     },
-  }
+    [storageKey]
+  );
 
-  return (
-    <ThemeProviderContext.Provider {...props} value={value}>
-      {children}
-    </ThemeProviderContext.Provider>
-  )
-}
+  const setAccent = useCallback(
+    (next: AccentName) => {
+      try {
+        localStorage.setItem(accentStorageKey, next);
+      } catch {
+        // Ignore storage errors
+      }
+      setAccentState(next);
+    },
+    [accentStorageKey]
+  );
 
-export const useTheme = () => {
-  const context = useContext(ThemeProviderContext)
+  const value = useMemo(
+    () => ({ theme, resolvedTheme, accent, setTheme, setAccent }),
+    [theme, resolvedTheme, accent, setTheme, setAccent]
+  );
 
-  if (context === undefined)
-    throw new Error("useTheme must be used within a ThemeProvider")
-
-  return context
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

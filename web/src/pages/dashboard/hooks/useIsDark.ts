@@ -1,21 +1,34 @@
 import { useEffect, useState } from "react";
-import { useTheme } from "@/components/theme-provider";
+import { useTheme } from "@/components/theme-context";
 
-/** 解析当前实际主题（theme=system 时跟随系统并响应变化） */
+function readDomDark(): boolean | null {
+  if (typeof document === "undefined") return null;
+  const themeAttr = document.documentElement.dataset.theme;
+  if (themeAttr === "dark") return true;
+  if (themeAttr === "light") return false;
+  return null;
+}
+
+/**
+ * Resolves the active theme by combining ThemeProvider's resolvedTheme
+ * with document.documentElement.dataset.theme so external DOM updates stay in sync.
+ */
 export function useIsDark(): boolean {
-  const { theme } = useTheme();
-  const [systemDark, setSystemDark] = useState(
-    () => typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches
-  );
+  const { resolvedTheme } = useTheme();
+  const [domDark, setDomDark] = useState<boolean | null>(() => readDomDark());
 
   useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
-    media.addEventListener("change", handler);
-    return () => media.removeEventListener("change", handler);
+    if (typeof document === "undefined") return;
+    const sync = () => setDomDark(readDomDark());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
   }, []);
 
-  if (theme === "dark") return true;
-  if (theme === "light") return false;
-  return systemDark;
+  if (domDark !== null) return domDark;
+  return resolvedTheme === "dark";
 }

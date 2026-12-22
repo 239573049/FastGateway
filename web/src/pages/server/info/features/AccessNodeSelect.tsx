@@ -1,18 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import { ClusterRole, ClusterState, getClusterState } from "@/services/ClusterService";
+import { Select } from "@/components/arc/select/select";
+import { ClusterRole, getClusterState, type ClusterState } from "@/services/ClusterService";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from "@/components/ui/select";
+import styles from "../info.module.css";
 
-/** Select 组件不允许空字符串 item value，用哨兵值表示「本节点直连」 */
+/** Radix Select disallows empty string item values; sentinel represents direct connection. */
 const DIRECT = "__direct__";
 
 interface AccessNodeSelectProps {
@@ -21,8 +14,7 @@ interface AccessNodeSelectProps {
 }
 
 /**
- * 集群「访问节点」下拉：仅主网关且已有从节点时显示。
- * 独立部署 / 尚未接入任何节点时不渲染，避免干扰原有表单。
+ * Only renders when running as Master with at least one connected/registered Worker.
  */
 export default function AccessNodeSelect({ value, onChange }: AccessNodeSelectProps) {
     const [state, setState] = useState<ClusterState | null>(null);
@@ -41,38 +33,33 @@ export default function AccessNodeSelect({ value, onChange }: AccessNodeSelectPr
         };
     }, []);
 
-    // 独立网关、从节点、或主网关尚无成员：都没有可选的访问节点
-    if (!state || state.role !== ClusterRole.Master || state.nodes.length === 0) return null;
+    const options = useMemo(() => {
+        if (!state || state.role !== ClusterRole.Master || state.nodes.length === 0) {
+            return [];
+        }
+        return [
+            { value: DIRECT, label: "本节点直连 (默认)" },
+            { value: "master", label: "主网关" },
+            ...state.nodes.map((node) => ({
+                value: node.id,
+                label: node.online ? node.name : `${node.name} (离线)`,
+            })),
+        ];
+    }, [state]);
+
+    if (options.length === 0) return null;
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle className="text-base">访问节点</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2">
-                <Label className="text-sm font-medium">由哪个网关访问上游</Label>
-                <Select
-                    value={value || DIRECT}
-                    onValueChange={(next) => onChange(next === DIRECT ? null : next)}
-                >
-                    <SelectTrigger>
-                        <SelectValue placeholder="本节点直连（默认）" />
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem value={DIRECT}>本节点直连（默认）</SelectItem>
-                        <SelectItem value="master">主网关</SelectItem>
-                        {state.nodes.map((node) => (
-                            <SelectItem key={node.id} value={node.id}>
-                                {node.name}
-                                {node.online ? "" : "（离线）"}
-                            </SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
-                <div className="text-xs text-muted-foreground">
-                    上游只在某个节点内网可达时指定该节点；请求到达其他节点会自动中继过去。默认由收到请求的节点直连。
-                </div>
-            </CardContent>
-        </Card>
+        <div className={styles.sectionBox}>
+            <h4 className={styles.sectionBoxTitle}>访问节点</h4>
+            <Select
+                label="由哪个网关访问上游"
+                description="上游仅在某个节点内网可达时指定该节点；请求到达其他节点会自动中继过去。默认由收到请求的节点直连。"
+                placeholder="本节点直连 (默认)"
+                value={value || DIRECT}
+                options={options}
+                onValueChange={(next) => onChange(next === DIRECT ? null : next)}
+            />
+        </div>
     );
 }

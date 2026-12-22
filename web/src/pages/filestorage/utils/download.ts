@@ -2,10 +2,8 @@ import { downloadFile } from '@/services/FileStorageService';
 
 /**
  * 把服务端文件存到本地。
- *
- * 不能用 <a href> 或 window.open 直连 —— 接口要 Authorization header，
- * 浏览器原生导航带不上 JWT。只能 fetch 成 Blob 再造一个 objectURL 触发保存。
- * 代价是整个文件要先进内存，超大文件请用别的手段。
+ * 接口要求 Authorization header，浏览器原生导航带不上 JWT，
+ * 只能 fetch 成 Blob 再造 objectURL 触发保存。
  */
 export async function downloadToDisk(
   path: string,
@@ -29,7 +27,7 @@ export async function downloadToDisk(
     anchor.click();
     anchor.remove();
   } finally {
-    // 立即 revoke 在 Firefox 上会中断保存，延迟释放
+    // 立即 revoke 在 Firefox 上会中断保存，延迟 60s 释放
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 }

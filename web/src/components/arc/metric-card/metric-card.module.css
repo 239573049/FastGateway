@@ -1,0 +1,21 @@
+.card { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-surface); padding: var(--space-6); background: var(--surface); box-shadow: var(--shadow-resting); }
+.top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-8); }
+.top span { color: var(--text-secondary); font-size: var(--text-sm); }
+.top small { flex: none; font-variant-numeric: tabular-nums; }
+.top small span { color: inherit; font-size: inherit; }
+.card p { margin: var(--space-4) 0 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--leading-body); }
+@media (max-width: 380px) { .card { padding: var(--space-4); } .top { align-items: flex-start; flex-wrap: wrap; margin-bottom: var(--space-6); } }
+/* Text swaps: the outgoing copy is popped out of flow so the wrapper never holds both widths. */
+.swap, .swapBlock { position: relative; max-width: 100%; }
+.swap { display: inline-flex; overflow-x: clip; white-space: nowrap; vertical-align: top; }
+.swapBlock { display: block; }
+.swap > .text { display: inline-block; }
+.swapBlock > .text { display: block; }
+.sizer { position: absolute; top: 0; left: 0; visibility: hidden; white-space: nowrap; pointer-events: none; }
+
+:root .card { box-shadow: none; }
+:root .card p { font-size: var(--v2-text-caption); }
+:root .card + [role="group"] button[aria-pressed="true"] { color: var(--link-accent); }
+@media (pointer: coarse), (max-width: 640px) {
+  :root .card + [role="group"] button { min-width: 44px; min-height: 44px; }
+}

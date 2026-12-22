@@ -75,11 +75,50 @@ export const RANGE_OPTIONS: Array<{ value: StatRange; label: string }> = [
 
 export function formatSeriesTime(ts: number, range: StatRange): string {
   const date = new Date(ts * 1000);
-  if (range === "1h" || range === "24h")
+  if (range === "1h" || range === "24h") {
     return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  if (range === "7d")
+  }
+  if (range === "7d") {
     return `${date.getMonth() + 1}/${date.getDate()} ${date.getHours()}:00`;
+  }
   return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+export function formatSeriesFullTime(ts: number, range: StatRange): string {
+  const date = new Date(ts * 1000);
+  if (range === "1h" || range === "24h") {
+    return date.toLocaleString("zh-CN", {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  return date.toLocaleString("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function formatLogTime(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "-";
+  const ms = ts > 1_000_000_000_000 ? ts : ts * 1000;
+  return new Date(ms).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+export function formatClockTime(date: Date | null): string {
+  if (!date) return "等待同步";
+  return date.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 export function formatCount(value: number): string {
@@ -87,12 +126,36 @@ export function formatCount(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 10_000) return `${(value / 1000).toFixed(1)}k`;
   if (value >= 1000) return `${(value / 1000).toFixed(2)}k`;
-  return value.toLocaleString();
+  return Math.round(value).toLocaleString("zh-CN");
 }
 
-/** 给 AnimatedNumber 用的格式化器，与 formatCount 同签名 (n: number) => string */
-export const formatPercent2 = (value: number) => `${value.toFixed(2)}%`;
+export const formatPercent2 = (value: number) =>
+  `${Number.isFinite(value) ? value.toFixed(2) : "0.00"}%`;
 
-export const formatMs = (value: number) => `${Math.round(value)} ms`;
+export const formatPercent1 = (value: number) =>
+  `${Number.isFinite(value) ? value.toFixed(1) : "0.0"}%`;
 
-export const formatInt = (value: number) => Math.round(value).toLocaleString();
+export const formatMs = (value: number) =>
+  `${Number.isFinite(value) ? Math.round(value) : 0} ms`;
+
+export const formatInt = (value: number) =>
+  Number.isFinite(value) ? Math.round(value).toLocaleString("zh-CN") : "0";
+
+export function formatBytesToGb(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
+  return bytes / (1024 * 1024 * 1024);
+}
+
+export function formatUptime(uptime?: {
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  totalSeconds: number;
+}): string {
+  if (!uptime) return "-";
+  if (uptime.days > 0) return `${uptime.days}天 ${uptime.hours}小时`;
+  if (uptime.hours > 0) return `${uptime.hours}小时 ${uptime.minutes}分`;
+  if (uptime.minutes > 0) return `${uptime.minutes}分 ${uptime.seconds}秒`;
+  return `${uptime.seconds}秒`;
+}

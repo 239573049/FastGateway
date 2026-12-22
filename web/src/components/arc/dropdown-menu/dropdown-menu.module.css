@@ -1,0 +1,60 @@
+.trigger { display: inline-flex; max-width: 100%; min-height: var(--control-height-sm); align-items: center; gap: var(--space-2); padding: 0 var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--foreground); font: inherit; font-size: var(--text-sm); font-weight: 500; cursor: pointer; transition: background-color var(--duration-instant) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); }
+@media (hover: hover) and (pointer: fine) { .trigger:hover { border-color: var(--border-strong); background: var(--surface-muted); box-shadow: var(--shadow-resting); } }
+/* The trigger anchors the menu, so press feedback stays in color. A scaled rect would be measured on pointerdown and shift the menu. */
+.trigger[data-state="open"] { border-color: var(--border-strong); background: var(--surface-muted); box-shadow: none; }
+.trigger:active { border-color: var(--border-strong); background: color-mix(in oklab, var(--surface-muted), var(--border) 55%); box-shadow: none; }
+.item:focus-visible { outline: none; }
+.triggerIcon { display: inline-flex; flex: none; color: var(--text-secondary); }
+.label { position: relative; display: inline-flex; min-width: 0; flex: 0 1 auto; overflow-x: clip; }
+.labelMeasure { position: absolute; top: 0; left: 0; visibility: hidden; white-space: nowrap; pointer-events: none; }
+.labelText { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chevron { flex: none; color: var(--text-muted); transition: transform var(--duration-fast) var(--ease-enter), color var(--duration-fast) var(--ease-standard); }
+.trigger[data-state="open"] .chevron { transform: rotate(180deg); }
+/* The menu grows from the trigger edge: offset toward the trigger, scale from the Radix origin, fade quickly.
+   Transitions instead of keyframes, so a close that interrupts the open (or a reopen during the close) reverses from where it is. */
+.menu { --menu-x: 0px; --menu-y: -5px; position: relative; z-index: 60; min-width: min(12rem, var(--radix-dropdown-menu-content-available-width)); max-width: var(--radix-dropdown-menu-content-available-width); padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface-raised); box-shadow: var(--shadow-floating); transform-origin: var(--radix-dropdown-menu-content-transform-origin); transition: opacity var(--duration-fast) var(--ease-enter), transform var(--duration-fast) var(--ease-enter); }
+.menu[data-side="top"] { --menu-y: 5px; }
+.menu[data-side="left"] { --menu-x: 5px; --menu-y: 0px; }
+.menu[data-side="right"] { --menu-x: -5px; --menu-y: 0px; }
+@starting-style {
+  .menu[data-state="open"] { opacity: 0; transform: translate(var(--menu-x), var(--menu-y)) scale(.97); }
+}
+/* Radix unmounts when the exit animation ends, so a no-op keyframe times the exit while the transition does the visual work. */
+.menu[data-state="closed"] { opacity: 0; transform: translate(calc(var(--menu-x) * .5), calc(var(--menu-y) * .5)) scale(.985); transition: opacity var(--duration-instant) var(--ease-standard), transform var(--duration-instant) var(--ease-standard); animation: menu-exit var(--duration-instant) linear both; pointer-events: none; }
+.highlight { position: absolute; top: 0; right: 5px; left: 5px; border-radius: calc(var(--radius-panel) - 6px); background: var(--surface-muted); opacity: 0; pointer-events: none; transition: background-color var(--duration-fast) var(--ease-standard); }
+.highlight[data-tone="danger"] { background: color-mix(in oklab, var(--danger) 8%, var(--surface)); }
+.item { position: relative; display: flex; min-height: 36px; align-items: center; gap: 10px; padding: 0 11px; border-radius: calc(var(--radius-panel) - 6px); color: var(--foreground); font-size: var(--text-sm); cursor: pointer; outline: none; transition: color var(--duration-fast) var(--ease-standard); }
+.icon { display: inline-flex; width: 17px; color: var(--text-secondary); }
+.separator { height: 1px; margin: var(--space-1) calc(var(--space-1) * -1); background: var(--border-subtle); }
+.destructive { color: var(--danger); }
+.destructive .icon { color: var(--danger); }
+.item[data-disabled] { opacity: .45; cursor: default; }
+@keyframes menu-exit { to { --menu-exit: 1; } }
+@media (prefers-reduced-transparency: reduce) { .menu { background: var(--surface-raised); backdrop-filter: none; -webkit-backdrop-filter: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .trigger, .chevron, .item, .highlight { transition: none; }
+  .menu, .menu[data-state="closed"] { transform: none; transition: none; animation: none; }
+}
+
+/* v2: 30px rows on a 4px inset, 16px icons, no hover shadow on the trigger. */
+:root .trigger { gap: 6px; padding: 0 10px; }
+@media (hover: hover) and (pointer: fine) { :root .trigger:hover { box-shadow: none; } }
+:root .menu { min-width: min(11rem, var(--radix-dropdown-menu-content-available-width)); padding: 4px; }
+:root .highlight { right: 4px; left: 4px; border-radius: calc(var(--radius-panel) - 4px); }
+:root .item { min-height: 30px; gap: 8px; padding: 0 8px; border-radius: calc(var(--radius-panel) - 4px); }
+:root .icon { width: 16px; }
+:root .icon svg { width: 15px; height: 15px; }
+:root .separator { margin-block: 4px; }
+
+:root .menu { max-height: var(--radix-dropdown-menu-content-available-height); overflow-y: auto; overscroll-behavior: contain; box-shadow: var(--shadow-raised); }
+:root .separator { margin-inline: 4px; }
+:root .item { overflow-wrap: anywhere; }
+:root .icon svg { width: 16px; height: 16px; }
+:root .trigger[data-state="open"] .chevron { color: var(--link-accent); }
+@media (pointer: coarse), (max-width: 640px) {
+  :root :is(.trigger, .item) { min-height: 44px; }
+}
+
+/* Button's slot may shrink on narrow toolbars, but the content it measures keeps its natural width:
+   capping that too would freeze the slot at its first width, so a longer label (an assignee name) stayed cut to one letter. */
+.trigger > span { min-width: 0; max-width: 100%; }

@@ -1,42 +1,50 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { BookOpen, Cpu, Github, Info, RefreshCw, Server, Users } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  BookOpen,
+  ExternalLink,
+  GitBranch,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+  Users,
+  Zap,
+} from "lucide-react";
 
-import { Reveal } from "@/components/motion";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-
-import { AvatarGroup, AvatarGroupTooltip } from "@animate-ui/components-animate-avatar-group";
+import { Alert } from "@/components/arc/alert/alert";
+import { Avatar } from "@/components/arc/avatar/avatar";
+import { AvatarGroup } from "@/components/arc/avatar-group/avatar-group";
+import { Badge } from "@/components/arc/badge/badge";
+import { Button } from "@/components/arc/button/button";
+import { CopyButton } from "@/components/arc/copy-button/copy-button";
+import { Skeleton } from "@/components/arc/skeleton/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/arc/tabs/tabs";
+import { REPO_NAME, REPO_OWNER, REPO_URL } from "@/constants/security";
 import { getGatewayInfo, type GatewayInfo } from "@/services/SystemService";
+import { message } from "@/utils/toast";
+import pageStyles from "@/styles/page.module.css";
+import styles from "./about.module.css";
 
-type GitHubContributor = {
+interface GitHubContributor {
   login: string;
   avatar_url: string;
   html_url: string;
   contributions: number;
-};
+}
 
-const GITHUB_OWNER = "239573049";
-const GITHUB_REPO = "FastGateway";
-const CONTRIBUTORS_PAGE_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/graphs/contributors`;
-const CONTRIBUTORS_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contributors?per_page=100`;
+const CONTRIBUTORS_PAGE_URL = `${REPO_URL}/graphs/contributors`;
+const CONTRIBUTORS_API_URL = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contributors?per_page=100`;
 const CONTRIBUTORS_CACHE_KEY = "fastgateway:github-contributors:v1";
 const CONTRIBUTORS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CONTRIBUTORS_DISPLAY_LIMIT = 12;
 
-function formatValue(value: unknown) {
+function formatValue(value: unknown): string {
   if (value === null || value === undefined) return "-";
-  if (typeof value === "string") return value.trim().length ? value : "-";
+  if (typeof value === "string") return value.trim().length > 0 ? value : "-";
   return String(value);
 }
 
-function formatUptime(seconds?: number | null) {
+function formatUptime(seconds?: number | null): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "-";
 
   const total = Math.max(0, Math.floor(seconds));
@@ -47,49 +55,71 @@ function formatUptime(seconds?: number | null) {
   const minutes = Math.floor((total % 3600) / 60);
 
   const parts: string[] = [];
-  if (days) parts.push(`${days} 天`);
-  if (hours) parts.push(`${hours} 小时`);
-  if (minutes || parts.length === 0) parts.push(`${minutes} 分钟`);
+  if (days > 0) parts.push(`${days} 天`);
+  if (hours > 0) parts.push(`${hours} 小时`);
+  if (minutes > 0 || parts.length === 0) parts.push(`${minutes} 分钟`);
   return parts.join(" ");
 }
 
-function InfoTable({
+function buildDiagnosticsMarkdown(info: GatewayInfo | null): string {
+  const lines = [
+    "### FastGateway 诊断信息",
+    "",
+    `- 版本: \`${formatValue(info?.version)}\``,
+    `- InformationalVersion: \`${formatValue(info?.informationalVersion)}\``,
+    `- FileVersion: \`${formatValue(info?.fileVersion)}\``,
+    `- YARP 版本: \`${formatValue(info?.yarpVersion)}\``,
+    `- 运行时: \`${formatValue(info?.framework)}\``,
+    `- 产品 / 公司: \`${formatValue(info?.product)}\` / \`${formatValue(info?.company)}\``,
+    `- 操作系统: \`${formatValue(info?.os)}\` (${formatValue(info?.osArchitecture)})`,
+    `- 进程架构: \`${formatValue(info?.processArchitecture)}\``,
+    `- 运行环境: \`${formatValue(info?.environmentName)}\``,
+    `- 机器名: \`${formatValue(info?.machineName)}\``,
+    `- 进程 ID: \`${formatValue(info?.processId)}\``,
+    `- 启动时间: \`${formatValue(info?.processStartTime)}\``,
+    `- 服务时间: \`${formatValue(info?.serverTime)}\``,
+    `- 运行时长: \`${formatUptime(info?.uptimeSeconds)}\``,
+  ];
+  return lines.join("\n");
+}
+
+function KeyValueGroup({
+  title,
+  description,
   rows,
   loading,
 }: {
-  rows: Array<{ label: string; value: ReactNode }>;
+  title: string;
+  description: string;
+  rows: Array<{ label: string; value: string; plain?: boolean }>;
   loading: boolean;
 }) {
   return (
-    <div className="rounded-lg border border-border/60">
-      <Table>
-        <TableHeader>
-          <TableRow className="bg-muted/30 hover:bg-muted/30">
-            <TableHead className="w-[180px]">项目</TableHead>
-            <TableHead>值</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {loading
-            ? Array.from({ length: Math.max(6, rows.length || 6) }).map((_, i) => (
-                <TableRow key={`skeleton-${i}`}>
-                  <TableCell>
-                    <Skeleton className="h-4 w-28" />
-                  </TableCell>
-                  <TableCell>
-                    <Skeleton className="h-4 w-64" />
-                  </TableCell>
-                </TableRow>
-              ))
-            : rows.map((row) => (
-                <TableRow key={row.label} className="hover:bg-muted/30">
-                  <TableCell className="text-muted-foreground">{row.label}</TableCell>
-                  <TableCell className="font-mono text-sm text-foreground">{row.value}</TableCell>
-                </TableRow>
-              ))}
-        </TableBody>
-      </Table>
-    </div>
+    <section className={pageStyles.group}>
+      <div className={styles.groupHeader}>
+        <div className={styles.groupTitleWrap}>
+          <h2 className={styles.groupTitle}>{title}</h2>
+          <p className={styles.groupDesc}>{description}</p>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className={styles.skeletonPad}>
+          <Skeleton lines={5} label={`正在加载${title}`} />
+        </div>
+      ) : (
+        <div className={styles.kvList}>
+          {rows.map((row) => (
+            <div key={row.label} className={styles.kvRow}>
+              <span className={styles.kvLabel}>{row.label}</span>
+              <span className={`${styles.kvValue} ${row.plain ? styles.kvValuePlain : ""}`}>
+                {row.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -101,25 +131,21 @@ export default function AboutPage() {
 
   const [contributors, setContributors] = useState<GitHubContributor[]>([]);
   const [contributorsLoading, setContributorsLoading] = useState(true);
-  const [contributorsError, setContributorsError] = useState<string | null>(null);
+  const [contributorsFallback, setContributorsFallback] = useState(false);
 
   const loadGatewayInfo = useCallback(async () => {
     setLoading(true);
     setError(null);
-
     try {
       const res = await getGatewayInfo();
-
-      if (!res?.success) {
-        throw new Error(res?.message || "接口返回失败");
+      if (!res?.success || !res.data) {
+        throw new Error(res?.message || "读取系统信息失败");
       }
-
       setGatewayInfo(res.data);
       setLastUpdated(new Date());
     } catch (e) {
-      console.error("获取网关信息失败:", e);
       setGatewayInfo(null);
-      setError(e instanceof Error ? e.message : "未知错误");
+      setError(e instanceof Error ? e.message : "无法连接到 /api/v1/system/info");
     } finally {
       setLoading(false);
     }
@@ -129,230 +155,215 @@ export default function AboutPage() {
     void loadGatewayInfo();
   }, [loadGatewayInfo]);
 
-  const loadContributors = useCallback(async ({ force = false }: { force?: boolean } = {}) => {
+  const loadContributors = useCallback(async (force = false, signal?: AbortSignal) => {
     setContributorsLoading(true);
-    setContributorsError(null);
+    setContributorsFallback(false);
 
     try {
       if (!force) {
         try {
-          const cachedRaw = localStorage.getItem(CONTRIBUTORS_CACHE_KEY);
+          const cachedRaw = window.localStorage.getItem(CONTRIBUTORS_CACHE_KEY);
           if (cachedRaw) {
             const cached = JSON.parse(cachedRaw) as {
-              timestamp: number;
-              data: GitHubContributor[];
+              timestamp?: number;
+              data?: GitHubContributor[];
             };
-
             if (
-              cached?.timestamp &&
+              typeof cached?.timestamp === "number" &&
               Array.isArray(cached?.data) &&
               Date.now() - cached.timestamp < CONTRIBUTORS_CACHE_TTL_MS
             ) {
-              setContributors(cached.data);
+              if (!signal?.aborted) {
+                setContributors(cached.data);
+                setContributorsLoading(false);
+              }
               return;
             }
           }
         } catch {
+          // 忽略本地缓存解析错误，回退到网络请求
         }
       }
 
       const response = await window.fetch(CONTRIBUTORS_API_URL, {
         headers: { Accept: "application/vnd.github+json" },
+        signal,
       });
 
+      if (signal?.aborted) return;
+
       if (!response.ok) {
-        throw new Error(`GitHub API 请求失败（${response.status}）`);
+        setContributors([]);
+        setContributorsFallback(true);
+        return;
       }
 
       const data = (await response.json()) as unknown;
+      if (signal?.aborted) return;
       if (!Array.isArray(data)) {
-        throw new Error("GitHub API 返回数据异常");
+        setContributors([]);
+        setContributorsFallback(true);
+        return;
       }
 
       const normalized = (data as Array<Partial<GitHubContributor>>)
         .filter((item) => Boolean(item?.login && item?.avatar_url && item?.html_url))
         .map((item) => ({
-          login: String(item!.login),
-          avatar_url: String(item!.avatar_url),
-          html_url: String(item!.html_url),
-          contributions: Number(item?.contributions ?? 0),
+          login: String(item.login),
+          avatar_url: String(item.avatar_url),
+          html_url: String(item.html_url),
+          contributions: Number(item.contributions ?? 0),
         }));
 
       setContributors(normalized);
 
       try {
-        localStorage.setItem(
+        window.localStorage.setItem(
           CONTRIBUTORS_CACHE_KEY,
-          JSON.stringify({ timestamp: Date.now(), data: normalized }),
+          JSON.stringify({ timestamp: Date.now(), data: normalized })
         );
       } catch {
+        // 忽略配额限制等存储异常
       }
     } catch (e) {
-      console.error("获取贡献者信息失败:", e);
+      if (signal?.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
       setContributors([]);
-      setContributorsError(e instanceof Error ? e.message : "未知错误");
+      setContributorsFallback(true);
     } finally {
-      setContributorsLoading(false);
+      if (!signal?.aborted) {
+        setContributorsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadContributors();
+    const controller = new AbortController();
+    void loadContributors(false, controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [loadContributors]);
 
-  const buildRows = useMemo(() => {
-    return [
+  const diagnosticsBundle = useMemo(
+    () => buildDiagnosticsMarkdown(gatewayInfo),
+    [gatewayInfo]
+  );
+
+  const buildRows = useMemo(
+    () => [
       { label: "网关版本", value: formatValue(gatewayInfo?.version) },
-      { label: "程序集名称", value: formatValue(gatewayInfo?.name) },
-      { label: "产品名称", value: formatValue(gatewayInfo?.product) },
       { label: "InformationalVersion", value: formatValue(gatewayInfo?.informationalVersion) },
       { label: "FileVersion", value: formatValue(gatewayInfo?.fileVersion) },
       { label: "YARP 版本", value: formatValue(gatewayInfo?.yarpVersion) },
-    ];
-  }, [gatewayInfo]);
-
-  const runtimeRows = useMemo(() => {
-    return [
       { label: ".NET 运行时", value: formatValue(gatewayInfo?.framework) },
-      { label: "操作系统", value: formatValue(gatewayInfo?.os) },
+      { label: "产品名称", value: formatValue(gatewayInfo?.product), plain: true },
+      { label: "公司 / 作者", value: formatValue(gatewayInfo?.company), plain: true },
+    ],
+    [gatewayInfo]
+  );
+
+  const runtimeRows = useMemo(
+    () => [
+      { label: "操作系统", value: formatValue(gatewayInfo?.os), plain: true },
       { label: "系统架构", value: formatValue(gatewayInfo?.osArchitecture) },
       { label: "进程架构", value: formatValue(gatewayInfo?.processArchitecture) },
-      { label: "环境", value: formatValue(gatewayInfo?.environmentName) },
       { label: "机器名", value: formatValue(gatewayInfo?.machineName) },
+      { label: "运行环境", value: formatValue(gatewayInfo?.environmentName) },
       { label: "进程 ID", value: formatValue(gatewayInfo?.processId) },
-      { label: "服务时间", value: formatValue(gatewayInfo?.serverTime) },
       { label: "启动时间", value: formatValue(gatewayInfo?.processStartTime) },
-      { label: "运行时长", value: formatUptime(gatewayInfo?.uptimeSeconds) },
-    ];
-  }, [gatewayInfo]);
+      { label: "服务时间", value: formatValue(gatewayInfo?.serverTime) },
+      { label: "运行时长", value: formatUptime(gatewayInfo?.uptimeSeconds), plain: true },
+    ],
+    [gatewayInfo]
+  );
 
-  const visibleContributors = useMemo(() => {
-    return contributors.slice(0, CONTRIBUTORS_DISPLAY_LIMIT);
-  }, [contributors]);
+  const visibleContributors = useMemo(
+    () => contributors.slice(0, CONTRIBUTORS_DISPLAY_LIMIT),
+    [contributors]
+  );
 
-  const remainingContributors = useMemo(() => {
-    return Math.max(0, contributors.length - visibleContributors.length);
-  }, [contributors.length, visibleContributors.length]);
-
-  const contributorAvatarElements = useMemo(() => {
-    const items: ReactElement[] = visibleContributors.map((contributor) => (
-      <Fragment key={contributor.login}>
-        <a
-          href={contributor.html_url}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`打开 ${contributor.login} 的 GitHub 主页`}
-          className="block rounded-full"
-        >
-          <Avatar className="h-8 w-8 ring-2 ring-background">
-            <AvatarImage src={contributor.avatar_url} alt={contributor.login} />
-            <AvatarFallback className="text-[10px] font-semibold">
-              {contributor.login.slice(0, 2).toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
-        </a>
-        <AvatarGroupTooltip>{`${contributor.login} · 贡献 ${contributor.contributions}`}</AvatarGroupTooltip>
-      </Fragment>
-    ));
-
-    if (remainingContributors > 0) {
-      items.push(
-        <Fragment key="more-contributors">
-          <a
-            href={CONTRIBUTORS_PAGE_URL}
-            target="_blank"
-            rel="noreferrer"
-            aria-label="查看全部贡献者"
-            className="block rounded-full"
-          >
-            <Avatar className="h-8 w-8 ring-2 ring-background">
-              <AvatarFallback className="text-[10px] font-semibold">{`+${remainingContributors}`}</AvatarFallback>
-            </Avatar>
-          </a>
-          <AvatarGroupTooltip>{`还有 ${remainingContributors} 位贡献者`}</AvatarGroupTooltip>
-        </Fragment>,
-      );
-    }
-
-    return items;
-  }, [remainingContributors, visibleContributors]);
+  const avatarGroupMembers = useMemo(
+    () =>
+      contributors.map((item) => ({
+        name: item.login,
+        src: item.avatar_url,
+      })),
+    [contributors]
+  );
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-6">
-      <Reveal>
-      <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div className="space-y-2">
-          <p className="text-xs uppercase tracking-[0.4em] text-muted-foreground">FastGateway 控制台</p>
-          <div>
-            <h1 className="text-3xl font-semibold tracking-tight">关于 FastGateway</h1>
-            <p className="text-sm text-muted-foreground">
-              {gatewayInfo?.description ||
-                "一个更方便的代理网关：监控流量、动态配置证书、支持隧道等能力，助力微服务与反向代理的快速部署与治理。"}
-            </p>
+    <div className={pageStyles.page}>
+      <header className={pageStyles.header}>
+        <div className={pageStyles.titleGroup}>
+          <div className={pageStyles.titleRow}>
+            <h1 className={pageStyles.title}>系统信息</h1>
+            <Badge tone="neutral" size="sm">
+              {loading ? "版本加载中" : `v${formatValue(gatewayInfo?.version)}`}
+            </Badge>
+            {gatewayInfo?.framework ? (
+              <Badge tone="info" size="sm">
+                {gatewayInfo.framework}
+              </Badge>
+            ) : null}
+            {gatewayInfo?.environmentName ? (
+              <Badge tone="neutral" size="sm">
+                {gatewayInfo.environmentName}
+              </Badge>
+            ) : null}
           </div>
+          <p className={pageStyles.subtitle}>
+            {gatewayInfo?.description ||
+              "自托管反向代理与隧道网关控制台，查看版本构建、运行时环境与开源社区信息。"}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className="rounded-full">
-            版本 {loading ? "加载中" : formatValue(gatewayInfo?.version)}
-          </Badge>
-          <Badge variant="outline" className="rounded-full">
-            {loading ? "运行时加载中" : formatValue(gatewayInfo?.framework)}
-          </Badge>
-          {gatewayInfo?.environmentName ? (
-            <Badge variant="secondary" className="rounded-full">
-              {gatewayInfo.environmentName}
-            </Badge>
-          ) : null}
+        <div className={pageStyles.actions}>
+          <CopyButton
+            value={diagnosticsBundle}
+            label="复制诊断信息"
+            disabled={!gatewayInfo}
+            onCopied={() => message.success("已复制诊断信息（Markdown 格式）")}
+          />
           <Button
-            variant="outline"
+            variant="secondary"
             size="sm"
-            className="h-8 gap-2"
-            onClick={loadGatewayInfo}
+            loading={loading}
             disabled={loading}
+            onClick={() => void loadGatewayInfo()}
           >
-            <RefreshCw className={loading ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+            <RefreshCw size={14} aria-hidden="true" />
             刷新
           </Button>
         </div>
       </header>
-      </Reveal>
 
       {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>获取网关信息失败</AlertTitle>
-          <AlertDescription>
-            <p>{error}</p>
-            <p className="text-xs">接口：/api/v1/system/info</p>
-          </AlertDescription>
+        <Alert tone="danger" title="获取系统信息失败">
+          <p>{error}</p>
+          <div className={styles.alertFooter}>
+            <Button variant="secondary" size="sm" onClick={() => void loadGatewayInfo()}>
+              <RefreshCw size={14} aria-hidden="true" />
+              重试
+            </Button>
+          </div>
         </Alert>
       ) : null}
 
-      <Reveal index={1}>
-      <Tabs defaultValue="overview" className="w-full">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <TabsList className="w-full justify-start md:w-auto">
-            <TabsTrigger value="overview" className="gap-2">
-              <Info className="h-4 w-4" />
-              概览
-            </TabsTrigger>
-            <TabsTrigger value="runtime" className="gap-2">
-              <Cpu className="h-4 w-4" />
-              运行信息
-            </TabsTrigger>
-            <TabsTrigger value="community" className="gap-2">
-              <Users className="h-4 w-4" />
-              开源与社区
-            </TabsTrigger>
+      <Tabs defaultValue="overview" className={styles.tabsWrap}>
+        <div className={styles.contributorBar}>
+          <TabsList>
+            <TabsTrigger value="overview">概览</TabsTrigger>
+            <TabsTrigger value="runtime">运行环境</TabsTrigger>
+            <TabsTrigger value="community">开源与社区</TabsTrigger>
           </TabsList>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant="outline" className="rounded-full">
-              License: Apache-2.0
+          <div className={styles.metaRow}>
+            <Badge tone="neutral" size="sm">
+              Apache-2.0
             </Badge>
             {lastUpdated ? (
-              <span>
-                最后更新：
+              <span className={pageStyles.tabular}>
+                更新时间{" "}
                 {lastUpdated.toLocaleTimeString("zh-CN", {
                   hour: "2-digit",
                   minute: "2-digit",
@@ -363,232 +374,266 @@ export default function AboutPage() {
           </div>
         </div>
 
-        <TabsContent value="overview" className="mt-4 space-y-6">
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-base font-semibold">
-                <Server className="h-4 w-4 text-blue-500" />
-                项目简介
-              </CardTitle>
-              <CardDescription>面向网关业务的可视化管理与运行洞察</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="text-sm leading-relaxed text-muted-foreground">
-                <p>
-                  FastGateway 是一个基于 YARP 的高性能 API 网关与反向代理管理系统，提供动态路由、证书管理、访问控制、限流与隧道等能力。
-                </p>
+        <TabsContent value="overview" className={styles.tabPanel}>
+          <section className={pageStyles.group} aria-labelledby="about-overview-title">
+            <div className={styles.groupHeader}>
+              <div className={styles.groupTitleWrap}>
+                <h2 id="about-overview-title" className={styles.groupTitle}>
+                  项目概览
+                </h2>
+                <p className={styles.groupDesc}>基于 .NET 10 与 YARP 的高性能反向代理和内网隧道网关</p>
               </div>
-              <Separator className="bg-border/60" />
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border border-border/60 bg-muted/10 p-3">
-                  <div className="text-xs text-muted-foreground">核心能力</div>
-                  <ul className="mt-2 space-y-1 text-sm text-foreground">
-                    <li>动态配置与热更新</li>
-                    <li>证书自动续期与托管</li>
-                    <li>黑白名单、限流、鉴权</li>
-                    <li>隧道与多节点治理</li>
-                  </ul>
+            </div>
+            <div className={styles.groupBody}>
+              <p className={styles.prose}>
+                FastGateway 提供动态 HTTP/HTTPS 与 TCP/UDP 转发、自动 ACME 证书签发续期、访问控制与登录风控、AI 辅助威胁检测以及跨节点 FG-Link 加速协议，面向自托管与多节点部署场景提供统一控制面。
+              </p>
+
+              <div className={styles.capabilityGrid}>
+                <div className={styles.capabilityItem}>
+                  <Zap size={16} className={styles.capabilityIcon} aria-hidden="true" />
+                  <div className={styles.capabilityText}>
+                    <span className={styles.capabilityTitle}>动态路由与热更新</span>
+                    <p className={styles.capabilityDesc}>基于 YARP 的毫秒级路由切换、健康检查与故障转移。</p>
+                  </div>
                 </div>
-                <div className="rounded-lg border border-border/60 bg-muted/10 p-3">
-                  <div className="text-xs text-muted-foreground">控制台技术栈</div>
-                  <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
-                    <li>React + TypeScript + Vite</li>
-                    <li>Tailwind CSS + CSS Variables</li>
-                    <li>Radix UI + shadcn/ui</li>
-                  </ul>
+                <div className={styles.capabilityItem}>
+                  <KeyRound size={16} className={styles.capabilityIcon} aria-hidden="true" />
+                  <div className={styles.capabilityText}>
+                    <span className={styles.capabilityTitle}>证书托管与自动续期</span>
+                    <p className={styles.capabilityDesc}>内置 AOT 兼容 ACME 客户端，自动化申请与轮换 TLS 证书。</p>
+                  </div>
+                </div>
+                <div className={styles.capabilityItem}>
+                  <ShieldCheck size={16} className={styles.capabilityIcon} aria-hidden="true" />
+                  <div className={styles.capabilityText}>
+                    <span className={styles.capabilityTitle}>安全风控与访问控制</span>
+                    <p className={styles.capabilityDesc}>支持黑白名单、速率限制、PoW/Turnstile 挑战与 Jev 威胁扫描。</p>
+                  </div>
+                </div>
+                <div className={styles.capabilityItem}>
+                  <Activity size={16} className={styles.capabilityIcon} aria-hidden="true" />
+                  <div className={styles.capabilityText}>
+                    <span className={styles.capabilityTitle}>隧道与节点加速</span>
+                    <p className={styles.capabilityDesc}>内置内网穿透代理及基于 HTTP/3 与 Brotli 的 FG-Link 节点互联。</p>
+                  </div>
                 </div>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+          </section>
 
-          <div className="grid gap-6 md:grid-cols-2">
-            <Card className="border-border/60 bg-card/80 shadow-sm">
-              <CardHeader className="space-y-1">
-                <CardTitle className="text-base font-semibold">快速信息</CardTitle>
-                <CardDescription>来自服务端接口 `/api/v1/system/info`</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2 text-sm">
-                {loading ? (
-                  <>
-                    <Skeleton className="h-4 w-56" />
-                    <Skeleton className="h-4 w-72" />
-                    <Skeleton className="h-4 w-64" />
-                  </>
-                ) : (
-                  <div className="space-y-1 text-muted-foreground">
-                    <div>
-                      版本：<span className="font-mono text-foreground">{formatValue(gatewayInfo?.version)}</span>
-                    </div>
-                    <div>
-                      运行时：<span className="font-mono text-foreground">{formatValue(gatewayInfo?.framework)}</span>
-                    </div>
-                    <div>
-                      系统：<span className="font-mono text-foreground">{formatValue(gatewayInfo?.os)}</span>
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card className="border-border/60 bg-card/80 shadow-sm">
-              <CardHeader className="space-y-1">
-                <CardTitle className="text-base font-semibold">快速链接</CardTitle>
-                <CardDescription>文档、源码与贡献入口</CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-wrap gap-2">
-                <Button asChild variant="outline" size="sm" className="gap-2">
-                  <a href="https://github.com/239573049/FastGateway" target="_blank" rel="noreferrer">
-                    <Github className="h-4 w-4" />
-                    GitHub
-                  </a>
-                </Button>
-                <Button asChild variant="outline" size="sm" className="gap-2">
-                  <a href="https://github.com/239573049/FastGateway#readme" target="_blank" rel="noreferrer">
-                    <BookOpen className="h-4 w-4" />
-                    README
-                  </a>
-                </Button>
-                <Button asChild variant="outline" size="sm" className="gap-2">
-                  <a
-                    href="https://github.com/239573049/FastGateway/graphs/contributors"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <Users className="h-4 w-4" />
-                    贡献者
-                  </a>
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
-
-        <TabsContent value="runtime" className="mt-4 space-y-6">
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="space-y-1">
-              <CardTitle className="text-base font-semibold">版本与构建</CardTitle>
-              <CardDescription>用于排查版本差异与发布信息</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <InfoTable rows={buildRows} loading={loading} />
-            </CardContent>
-          </Card>
-
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="space-y-1">
-              <CardTitle className="text-base font-semibold">运行环境</CardTitle>
-              <CardDescription>操作系统与进程基础信息</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <InfoTable rows={runtimeRows} loading={loading} />
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="community" className="mt-4 space-y-6">
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="space-y-1">
-              <CardTitle className="text-base font-semibold">贡献者</CardTitle>
-              <CardDescription>感谢每一位让雪橇跑得更快的工程师</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {contributorsError ? (
-                <Alert>
-                  <AlertTitle>贡献者列表加载失败</AlertTitle>
-                  <AlertDescription>
-                    <p>{contributorsError}</p>
-                    <p className="text-xs">数据源：GitHub Contributors API</p>
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-
-              {contributorsLoading ? (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex -space-x-2">
-                    {Array.from({ length: 8 }).map((_, i) => (
-                      <Skeleton
-                        key={`contributor-skeleton-${i}`}
-                        className="h-8 w-8 rounded-full ring-2 ring-background"
-                      />
-                    ))}
-                  </div>
-                  <Skeleton className="h-8 w-24 rounded-md" />
+          <div className={styles.grid2}>
+            <section className={pageStyles.group} aria-labelledby="about-quick-title">
+              <div className={styles.groupHeader}>
+                <div className={styles.groupTitleWrap}>
+                  <h2 id="about-quick-title" className={styles.groupTitle}>
+                    当前实例摘要
+                  </h2>
+                  <p className={styles.groupDesc}>来自 /api/v1/system/info</p>
                 </div>
-              ) : visibleContributors.length ? (
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <AvatarGroup
-                    className="h-8 -space-x-2"
-                    sideOffset={14}
-                    openDelay={200}
-                    closeDelay={150}
-                    children={contributorAvatarElements}
-                  />
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      asChild
-                      variant="outline"
-                      size="sm"
-                      className="h-8 gap-2"
-                    >
-                      <a
-                        href={CONTRIBUTORS_PAGE_URL}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        查看全部
-                      </a>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 gap-2"
-                      onClick={() => loadContributors({ force: true })}
-                      disabled={contributorsLoading}
-                    >
-                      <RefreshCw
-                        className={
-                          contributorsLoading ? "h-4 w-4 animate-spin" : "h-4 w-4"
-                        }
-                      />
-                      刷新
-                    </Button>
-                  </div>
+              </div>
+              {loading ? (
+                <div className={styles.skeletonPad}>
+                  <Skeleton lines={3} label="正在加载实例摘要" />
                 </div>
               ) : (
-                <div className="text-sm text-muted-foreground">
-                  暂未获取到贡献者信息。
+                <div className={styles.kvList}>
+                  <div className={styles.kvRow}>
+                    <span className={styles.kvLabel}>版本</span>
+                    <span className={styles.kvValue}>{formatValue(gatewayInfo?.version)}</span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.kvLabel}>运行时</span>
+                    <span className={styles.kvValue}>{formatValue(gatewayInfo?.framework)}</span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.kvLabel}>运行时长</span>
+                    <span className={`${styles.kvValue} ${styles.kvValuePlain}`}>
+                      {formatUptime(gatewayInfo?.uptimeSeconds)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section className={pageStyles.group} aria-labelledby="about-links-title">
+              <div className={styles.groupHeader}>
+                <div className={styles.groupTitleWrap}>
+                  <h2 id="about-links-title" className={styles.groupTitle}>
+                    快速链接
+                  </h2>
+                  <p className={styles.groupDesc}>源码仓库、说明文档与社区入口</p>
+                </div>
+              </div>
+              <div className={styles.groupBody}>
+                <div className={styles.linksRow}>
                   <a
-                    className="ml-2 text-primary hover:underline"
+                    href={REPO_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={styles.linkAnchor}
+                  >
+                    <GitBranch size={14} aria-hidden="true" />
+                    GitHub 仓库
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </a>
+                  <a
+                    href={`${REPO_URL}#readme`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={styles.linkAnchor}
+                  >
+                    <BookOpen size={14} aria-hidden="true" />
+                    文档 README
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </a>
+                  <a
                     href={CONTRIBUTORS_PAGE_URL}
                     target="_blank"
                     rel="noreferrer"
+                    className={styles.linkAnchor}
                   >
-                    去 GitHub 查看
+                    <Users size={14} aria-hidden="true" />
+                    贡献者列表
+                    <ExternalLink size={12} aria-hidden="true" />
                   </a>
                 </div>
+                <p className={styles.quietNote}>
+                  提交 Issue 时，可点击页面右上角「复制诊断信息」一键附上当前实例环境摘要。
+                </p>
+              </div>
+            </section>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="runtime" className={styles.tabPanel}>
+          <KeyValueGroup
+            title="构建与版本信息"
+            description="用于核对程序集版本、YARP 依赖与发行构建标识。"
+            rows={buildRows}
+            loading={loading}
+          />
+          <KeyValueGroup
+            title="运行时状态"
+            description="当前主机、进程标识与连续运行时长。"
+            rows={runtimeRows}
+            loading={loading}
+          />
+        </TabsContent>
+
+        <TabsContent value="community" className={styles.tabPanel}>
+          <section className={`${pageStyles.group} ${styles.contributorsCard}`} aria-labelledby="about-contributors-title">
+            <div className={styles.groupHeader}>
+              <div className={styles.groupTitleWrap}>
+                <h2 id="about-contributors-title" className={styles.groupTitle}>
+                  贡献者
+                </h2>
+                <p className={styles.groupDesc}>感谢所有为 {REPO_NAME} 提交代码与反馈的开发者。</p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={contributorsLoading}
+                disabled={contributorsLoading}
+                onClick={() => void loadContributors(true)}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                刷新列表
+              </Button>
+            </div>
+
+            <div className={styles.groupBody}>
+              {contributorsLoading ? (
+                <Skeleton lines={3} avatar label="正在加载贡献者列表" />
+              ) : contributors.length > 0 ? (
+                <>
+                  <div className={styles.contributorBar}>
+                    <AvatarGroup
+                      members={avatarGroupMembers}
+                      max={10}
+                      size="md"
+                      label="GitHub 贡献者"
+                    />
+                    <a
+                      href={CONTRIBUTORS_PAGE_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={styles.linkAnchor}
+                    >
+                      查看全部 ({contributors.length})
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </div>
+
+                  <div className={styles.contributorGrid}>
+                    {visibleContributors.map((person) => (
+                      <a
+                        key={person.login}
+                        href={person.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={styles.contributorCard}
+                      >
+                        <Avatar name={person.login} src={person.avatar_url} size="sm" />
+                        <div className={styles.contributorMeta}>
+                          <span className={styles.contributorName}>{person.login}</span>
+                          <span className={styles.contributorCount}>
+                            {person.contributions.toLocaleString("en-US")} 次提交
+                          </span>
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className={styles.quietNote}>
+                  {contributorsFallback
+                    ? "当前无法从 GitHub 获取贡献者数据（可能受网络环境或接口频率限制影响）。"
+                    : "暂无贡献者数据。"}
+                  {" "}
+                  <a
+                    href={CONTRIBUTORS_PAGE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={styles.inlineLink}
+                  >
+                    前往 GitHub 查看
+                  </a>
+                </p>
               )}
 
-              <p className="text-xs text-muted-foreground">
-                贡献者数据来自 GitHub，结果会在本地缓存 6 小时以减少请求次数。
+              <p className={styles.quietNote}>
+                贡献者列表来自 GitHub 公开接口，并在浏览器本地缓存 6 小时以减少请求次数。
               </p>
-            </CardContent>
-          </Card>
+            </div>
+          </section>
 
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="space-y-1">
-              <CardTitle className="text-base font-semibold">开源协议</CardTitle>
-              <CardDescription>Apache License 2.0</CardDescription>
-            </CardHeader>
-            <CardContent className="text-sm text-muted-foreground">
-              <p>
-                本项目遵循 Apache-2.0 协议发布。更多细节请查看仓库根目录的 LICENSE 文件。
+          <section className={pageStyles.group} aria-labelledby="about-license-title">
+            <div className={styles.groupHeader}>
+              <div className={styles.groupTitleWrap}>
+                <h2 id="about-license-title" className={styles.groupTitle}>
+                  开源协议
+                </h2>
+                <p className={styles.groupDesc}>Apache License 2.0</p>
+              </div>
+            </div>
+            <div className={styles.groupBody}>
+              <p className={styles.prose}>
+                本项目遵循 Apache-2.0 开源协议发布。你可以自由使用、修改与分发，完整条款请参阅仓库根目录的{" "}
+                <a
+                  href={`${REPO_URL}/blob/main/LICENSE`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={styles.inlineLink}
+                >
+                  LICENSE
+                </a>{" "}
+                文件。
               </p>
-            </CardContent>
-          </Card>
+            </div>
+          </section>
         </TabsContent>
       </Tabs>
-      </Reveal>
     </div>
   );
 }

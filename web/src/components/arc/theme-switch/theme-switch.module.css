@@ -1,0 +1,32 @@
+.themeSwitch {
+  position: relative;
+  width: auto;
+  padding-inline: var(--space-3);
+}
+.iconOnly { width: 38px; min-width: 38px; height: 38px; min-height: 38px; border-radius: 12px; padding: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .themeSwitch:hover:not(:disabled) { border-color: var(--border-strong); }
+  .iconOnly:hover:not(:disabled) { background: var(--surface-muted); box-shadow: none; }
+}
+.iconWrap {
+  position: relative;
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  place-items: center;
+}
+/* Keeping both faces mounted lets a second press reverse the transition. */
+.sun, .moon { grid-area: 1 / 1; display: grid; }
+.moon, .themeSwitch[data-theme="dark"] .sun { opacity: 0; transform: var(--hide); }
+.themeSwitch[data-theme="dark"] .moon { opacity: 1; transform: none; }
+.reveal { --hide: rotate(-30deg) scale(.75); }
+.eclipse { --hide: translateX(5px) scale(.8); }
+.split { --hide: scaleX(.75); }
+.rise { --hide: translateY(6px); }
+.label { white-space: nowrap; }
+:root .themeSwitch:not(.iconOnly) { width: fit-content; }
+:root .iconWrap { color: var(--link-accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .settled .sun, .settled .moon { transition: transform var(--duration-spring) var(--ease-spring), opacity var(--duration-fast) var(--ease-standard); }
+}

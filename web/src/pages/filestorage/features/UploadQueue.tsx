@@ -1,39 +1,43 @@
-import React from 'react';
-import { CheckCircle2, RefreshCw, X, XCircle } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { ProgressBar } from '@/components/ui/progress-bar';
-import type { UploadTask } from '../hooks/useUpload';
+import type { FC } from 'react';
+import { RotateCcw, Trash2, X } from 'lucide-react';
+import { Badge, type BadgeTone } from '@/components/arc/badge/badge';
+import { Button } from '@/components/arc/button/button';
+import { Progress } from '@/components/arc/progress/progress';
+import { Tooltip } from '@/components/arc/tooltip/tooltip';
+import type { UploadStatus, UploadTask } from '../hooks/useUpload';
+import { formatFileSize } from '../utils/path';
+import styles from './UploadQueue.module.css';
 
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '-';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+function statusMeta(task: UploadTask): { label: string; tone: BadgeTone } {
+  const map: Record<UploadStatus, { label: string; tone: BadgeTone }> = {
+    pending: { label: '排队中', tone: 'neutral' },
+    uploading: { label: '上传中', tone: 'info' },
+    merging: { label: '合并中', tone: 'warning' },
+    success: { label: '已完成', tone: 'success' },
+    canceled: { label: '已取消', tone: 'neutral' },
+    error: { label: '失败', tone: 'danger' },
+  };
+  return map[task.status];
 }
 
-function statusText(task: UploadTask): string {
+function detailText(task: UploadTask): string {
   switch (task.status) {
-    case 'pending':
-      return '排队中';
     case 'uploading':
       return task.totalChunks > 1
-        ? `${task.uploadedChunks}/${task.totalChunks} 片 · ${task.progress}%`
-        : `${formatSize(task.size)}`;
+        ? `${task.uploadedChunks}/${task.totalChunks} 片`
+        : formatFileSize(task.size);
     case 'merging':
-      return '合并中';
+      return '合并分片';
     case 'success':
-      return formatSize(task.size);
-    case 'canceled':
-      return '已取消';
-    case 'error':
-      return '失败';
+      return formatFileSize(task.size);
+    case 'pending':
+      return formatFileSize(task.size);
     default:
-      return '';
+      return formatFileSize(task.size);
   }
 }
 
-type UploadQueueProps = {
+export type UploadQueueProps = {
   tasks: UploadTask[];
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
@@ -41,12 +45,9 @@ type UploadQueueProps = {
 };
 
 /**
- * 上传队列，挂在左侧面板底部。
- *
- * 刻意不用 sonner：toast 会自动消失、会堆叠，和「确定进度 + 多条目 + 每行带
- * 取消/重试按钮」的模型冲突；而且它浮在右下角，恰好挡住刚拖拽的那棵树。
+ * Persistent bottom upload queue inside the left file-tree pane.
  */
-export const UploadQueue: React.FC<UploadQueueProps> = ({
+export const UploadQueue: FC<UploadQueueProps> = ({
   tasks,
   onCancel,
   onRetry,
@@ -59,67 +60,81 @@ export const UploadQueue: React.FC<UploadQueueProps> = ({
   ).length;
 
   return (
-    <div className="fs-upload-queue custom-scrollbar">
-      <div className="fs-upload-queue-head">
-        <span>上传队列（{tasks.length}）</span>
+    <section className={styles.queue} aria-label="上传队列">
+      <div className={styles.header}>
+        <span className={styles.title}>上传队列 ({tasks.length})</span>
         {finishedCount > 0 && (
-          <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onClear}>
+          <Button variant="ghost" size="sm" onClick={onClear}>
+            <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
             清除已完成
           </Button>
         )}
       </div>
 
-      {tasks.map((task) => {
-        const active =
-          task.status === 'pending' ||
-          task.status === 'uploading' ||
-          task.status === 'merging';
+      <div className={styles.list}>
+        {tasks.map((task) => {
+          const active =
+            task.status === 'pending' ||
+            task.status === 'uploading' ||
+            task.status === 'merging';
+          const badge = statusMeta(task);
 
-        return (
-          <div key={task.id} className="fs-upload-row">
-            <div className="fs-upload-head">
-              {task.status === 'success' && (
-                <CheckCircle2 className="fs-upload-status-icon fs-upload-ok" />
-              )}
-              {task.status === 'error' && (
-                <XCircle className="fs-upload-status-icon fs-upload-fail" />
-              )}
-              <span className="fs-upload-name" title={task.fileName}>
-                {task.fileName}
-              </span>
-              <span className="fs-upload-meta">{statusText(task)}</span>
+          return (
+            <div key={task.id} className={styles.row}>
+              <div className={styles.rowTop}>
+                <span className={styles.name} title={task.fileName}>
+                  {task.fileName}
+                </span>
+                <Badge tone={badge.tone} size="sm" dot>
+                  {badge.label}
+                </Badge>
+                <div className={styles.actions}>
+                  {active && (
+                    <Tooltip content={task.status === 'merging' ? '正在合并分片' : '取消上传'}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        disabled={task.status === 'merging'}
+                        aria-label={`取消上传 ${task.fileName}`}
+                        onClick={() => onCancel(task.id)}
+                      >
+                        <X size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                  )}
+                  {(task.status === 'error' || task.status === 'canceled') && (
+                    <Tooltip content="重新上传">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label={`重新上传 ${task.fileName}`}
+                        onClick={() => onRetry(task.id)}
+                      >
+                        <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
 
-              {active && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6"
-                  aria-label="取消上传"
-                  onClick={() => onCancel(task.id)}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
+              {active ? (
+                <Progress
+                  value={task.progress}
+                  max={100}
+                  label={detailText(task)}
+                  showValue
+                />
+              ) : (
+                <span className={styles.meta}>{detailText(task)}</span>
               )}
 
-              {(task.status === 'error' || task.status === 'canceled') && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6"
-                  aria-label="重新上传"
-                  onClick={() => onRetry(task.id)}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </Button>
-              )}
+              {task.error && <p className={styles.error}>{task.error}</p>}
             </div>
-
-            {active && <ProgressBar value={task.progress} size="sm" />}
-
-            {task.error && <div className="fs-upload-error">{task.error}</div>}
-          </div>
-        );
-      })}
-    </div>
+          );
+        })}
+      </div>
+    </section>
   );
 };

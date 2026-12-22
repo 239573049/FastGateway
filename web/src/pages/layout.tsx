@@ -1,5 +1,5 @@
-import DesktopLayout from "./_layout/Desktop";
+import { AppShell } from "@/components/arc-shell/AppShell";
 
-DesktopLayout.displayName = "Layout";
-
-export default DesktopLayout;
+export default function MainLayout() {
+  return <AppShell />;
+}

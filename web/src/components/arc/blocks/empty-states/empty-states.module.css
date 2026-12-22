@@ -1,0 +1,60 @@
+.root { container-type: inline-size; width: 100%; color: var(--foreground); font-family: var(--font-body); letter-spacing: var(--tracking-body); }
+
+.card { display: flex; flex-direction: column; align-items: center; gap: clamp(20px, 4cqi, 32px); padding: clamp(16px, 5cqi, 48px) clamp(16px, 4cqi, 40px); border: 1px solid var(--border); border-radius: 20px; background: var(--surface); }
+
+/* Tabs: equal columns while there is room, never narrower than a label. The highlight glides under the labels. */
+.tabs { isolation: isolate; display: grid; grid-template-columns: repeat(4, minmax(max-content, 1fr)); gap: 2px; width: min(100%, 460px); overflow-x: auto; padding: 3px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted); scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { position: relative; min-height: 30px; padding: 0 clamp(8px, 2.6cqi, 14px); border: 0; border-radius: 9px; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-sm); font-weight: 500; line-height: var(--leading-body); white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color var(--duration-fast) var(--ease-standard); }
+.tab[aria-selected="true"] { color: var(--foreground); }
+@media (hover: hover) and (pointer: fine) { .tab:hover { color: var(--foreground); } }
+.highlight { position: absolute; inset: 0; z-index: -1; border: 1px solid var(--border); border-radius: inherit; background: var(--surface); box-shadow: var(--shadow-resting); }
+.tabLabel { position: relative; }
+@container (max-width: 420px) { .tab { padding: 0 6px; font-size: var(--text-xs); } }
+
+.panel { display: flex; flex-direction: column; align-items: center; gap: var(--space-5); width: 100%; max-width: 480px; }
+
+/* The drawing keeps one aspect ratio, so switching scenes never changes the layout. */
+.stage { width: min(100%, 360px); aspect-ratio: 320 / 216; }
+.art { display: block; width: 100%; height: 100%; overflow: visible; }
+
+/* Strokes stay 1.5px on screen at any size. Colors come from tones and cross over on CSS transitions while the geometry springs. */
+.shape { vector-effect: non-scaling-stroke; fill: none; stroke: none; stroke-width: 1.5px; stroke-linecap: round; stroke-linejoin: round; transition: fill var(--duration-considered) var(--ease-standard), stroke var(--duration-considered) var(--ease-standard); }
+.shape[data-tone="outline"] { fill: var(--surface); stroke: var(--foreground); }
+.shape[data-tone="tuck"] { fill: var(--surface); stroke: var(--border-strong); }
+.shape[data-tone="slot"] { fill: var(--surface); stroke: var(--border-strong); }
+.shape[data-tone="query"] { fill: var(--text-muted); stroke: transparent; }
+.shape[data-tone="bar"] { fill: var(--border-strong); stroke: transparent; }
+.shape[data-tone="back"] { fill: var(--surface); stroke: var(--text-muted); }
+.shape[data-tone="shade"] { fill: var(--surface-muted); stroke: var(--foreground); }
+.shape[data-tone="dot"] { fill: var(--foreground); stroke: transparent; }
+.shape[data-tone="ink"] { fill: var(--surface); stroke: var(--foreground); }
+.shape[data-tone="muted"] { fill: var(--surface); stroke: var(--text-muted); }
+.shape[data-tone="subtle"] { fill: var(--surface); stroke: var(--border-strong); }
+.shape[data-tone="accent"] { fill: var(--surface); stroke: var(--foreground); }
+.shape[data-tone="success"] { fill: var(--surface); stroke: var(--success); }
+.shape[data-tone="warning"] { fill: var(--surface); stroke: var(--warning); }
+.shape:is([data-kind="stroke"], [data-kind="mark"])[data-tone] { fill: none; }
+
+/* Copy */
+.copy { display: flex; flex-direction: column; align-items: center; gap: var(--space-4); width: 100%; text-align: center; }
+.copyFrame { width: 100%; }
+.copyInner { display: grid; gap: 6px; padding-inline: var(--space-2); }
+.title { position: relative; margin: 0; font-variant-numeric: tabular-nums; font-size: var(--text-lg); font-weight: 500; line-height: var(--leading-body); letter-spacing: var(--tracking-body); text-wrap: balance; }
+@container (min-width: 560px) { .title { font-size: var(--text-xl); } }
+.line { position: relative; max-width: 40ch; margin: 0 auto; color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--leading-body); text-wrap: pretty; }
+.swap { display: block; }
+
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .shape, .tab { transition: none; }
+}
+
+:root .tab[aria-selected="true"] { color: var(--link-accent); }
+:root .highlight { background: var(--surface); box-shadow: none; }
+:root .shape:is([data-tone="accent"], [data-tone="ink"], [data-tone="shade"]) { stroke: var(--link-accent); }
+:root .shape[data-tone="shade"] { fill: var(--accent-soft); }
+:root .stage { width: min(100%, 288px); }
+:root .title { font-size: var(--v2-text-heading); }
+@container (max-width: 340px) { .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

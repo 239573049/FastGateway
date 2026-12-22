@@ -1,6 +1,6 @@
-import { get } from '@/utils/fetch';
+import { get } from "@/utils/fetch";
 
-const baseUrl = '/api/v1/system';
+const baseUrl = "/api/v1/system";
 
 export interface ApiResponse<T> {
   data: T;
@@ -32,16 +32,35 @@ export interface GatewayInfo extends VersionInfo {
   uptimeSeconds?: number;
 }
 
-/**
- * 获取系统版本信息
- */
+export interface SystemResourceInfo {
+  activeHttpRequests?: number;
+  activeControlConnections?: number;
+  activeHttpTunnels?: number;
+  activeWebSockets?: number;
+  activeTcpConnections?: number;
+  activeUdpSessions?: number;
+  tcpRejected?: number;
+  udpRejected?: number;
+  failoverRequests?: number;
+  failoverAttempts?: number;
+  failoverRetries?: number;
+  failoverExhausted?: number;
+  checkedAtUtc?: string;
+}
+
+/** 获取系统版本信息 */
 export const getVersion = (): Promise<ApiResponse<VersionInfo>> => {
   return get(`${baseUrl}/version`);
 };
 
-/**
- * 获取网关版本与运行信息
- */
+/** 获取网关版本与运行信息 */
 export const getGatewayInfo = (): Promise<ApiResponse<GatewayInfo>> => {
   return get(`${baseUrl}/info`);
+};
+
+/** 获取实时连接与故障转移资源统计 */
+export const getSystemResources = (
+  signal?: AbortSignal
+): Promise<ApiResponse<SystemResourceInfo>> => {
+  return get(`${baseUrl}/resources`, signal ? { signal } : undefined);
 };

@@ -8,7 +8,7 @@ let worldNameMap: Record<string, string> | null = null;
 export async function ensureChinaMap(): Promise<void> {
   if (chinaRegistered) return;
   const { default: china } = await import("@/assets/map/china.json");
-  echarts.registerMap("china", china as any);
+  echarts.registerMap("china", china as Parameters<typeof echarts.registerMap>[1]);
   chinaRegistered = true;
 }
 
@@ -18,10 +18,10 @@ export async function ensureWorldMap(): Promise<Record<string, string>> {
     import("@/assets/map/worlds.json"),
     import("@/assets/map/world.json"),
   ]);
-  echarts.registerMap("world", worlds as any);
-  worldNameMap = (world as any).namemap ?? {};
+  echarts.registerMap("world", worlds as unknown as Parameters<typeof echarts.registerMap>[1]);
+  worldNameMap = (world as { namemap?: Record<string, string> }).namemap ?? {};
   worldRegistered = true;
-  return worldNameMap!;
+  return worldNameMap;
 }
 
 /** ip2region 省份名 → china.json 要素名（北京 → 北京市 等） */

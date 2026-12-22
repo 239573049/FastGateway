@@ -1,28 +1,41 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { toast } from 'sonner';
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ChangeEvent,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ChevronRight,
   ClipboardPaste,
   Copy,
   Download,
-  File,
   FileArchive,
-  FileAudio,
-  FileCode,
-  FileImage,
-  FileJson,
   FilePlus,
-  FileSpreadsheet,
   FileText,
-  FileVideo,
+  Folder,
+  FolderOpen,
   FolderPlus,
   HardDrive,
+  Info,
   Loader2,
   PackageOpen,
+  PanelLeftClose,
+  PanelLeftOpen,
   PencilLine,
-  Plus,
   RefreshCw,
+  Save,
   Scissors,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -31,40 +44,21 @@ import {
   oneDark,
   oneLight,
 } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import { Item, Menu, Separator, Submenu, useContextMenu } from 'react-contexify';
-import 'react-contexify/dist/ReactContexify.css';
 
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '@/components/animate-ui/components/radix/tabs';
-import { Textarea } from '@/components/ui/textarea';
-import {
-  FileItem as TreeFileItem,
-  Files,
-  FolderContent,
-  FolderItem,
-  FolderTrigger,
-} from '@/components/animate-ui/components/radix/files';
-import { useTheme } from '@/components/theme-provider';
+import { Alert } from '@/components/arc/alert/alert';
+import { Badge } from '@/components/arc/badge/badge';
+import { Breadcrumb, type BreadcrumbItem } from '@/components/arc/breadcrumb/breadcrumb';
+import { Button } from '@/components/arc/button/button';
+import type { ContextMenuItem } from '@/components/arc/context-menu/context-menu';
+import contextMenuStyles from '@/components/arc/context-menu/context-menu.module.css';
+import { CopyButton } from '@/components/arc/copy-button/copy-button';
+import { EmptyState } from '@/components/arc/empty-state/empty-state';
+import { SearchField } from '@/components/arc/search-field/search-field';
+import SegmentedControl from '@/components/arc/segmented-control/segmented-control';
+import { Skeleton } from '@/components/arc/skeleton/skeleton';
+import { Textarea } from '@/components/arc/textarea/textarea';
+import { Tooltip } from '@/components/arc/tooltip/tooltip';
+import { useTheme } from '@/components/theme-context';
 import {
   copyFile,
   createDirectory,
@@ -78,379 +72,103 @@ import {
   renameFile,
   saveFileContent,
   unzipFiles,
-  type DirectoryListing,
   type DriveInfo,
 } from '@/services/FileStorageService';
+import { toast } from '@/utils/toast';
+import {
+  ConfirmDialog,
+  CreateFileDialog,
+  CreateFolderDialog,
+  RenameDialog,
+  ZipDialog,
+  type ConfirmState,
+} from './features/Dialogs';
+import { PropertyDrawer } from './features/Property';
 import { UploadQueue } from './features/UploadQueue';
 import { useUpload } from './hooks/useUpload';
 import { downloadToDisk } from './utils/download';
+import {
+  MAX_OPEN_BYTES,
+  buildPathSegments,
+  dirname,
+  errMessage,
+  filterTreeNodes,
+  findNodeByPath,
+  formatDateTime,
+  formatFileSize,
+  iconFromFileName,
+  isPathEqualOrUnder,
+  isZipNode,
+  joinPath,
+  languageFromExtension,
+  normalizeExtension,
+  replacePathPrefix,
+  toChildren,
+  updateNodeByPath,
+  type BusyOp,
+  type ClipboardEntry,
+  type FsNode,
+  type OpenTab,
+} from './utils/path';
+import styles from './page.module.css';
 
-import './index.css';
+const DEFAULT_SIDEBAR_WIDTH = 304;
+const MIN_SIDEBAR_WIDTH = 240;
+const MAX_SIDEBAR_WIDTH = 520;
 
-const MAX_OPEN_BYTES = 5 * 1024 * 1024;
-const TREE_CONTEXT_MENU_ID = 'fs-tree-context-menu';
+const EDITOR_MODES = [
+  { value: 'view', label: '预览' },
+  { value: 'edit', label: '编辑' },
+];
 
-type NodeType = 'drive' | 'directory' | 'file';
-type LoadState = 'idle' | 'loading' | 'loaded' | 'error';
+type PrismStyle = Record<string, CSSProperties>;
 
-function normalizeExtension(extension?: string): string {
-  if (!extension) return '';
-  const ext = extension.trim().toLowerCase();
-  if (!ext) return '';
-  return ext.startsWith('.') ? ext : `.${ext}`;
+function buildSyntaxStyle(resolvedTheme: 'light' | 'dark'): PrismStyle {
+  const base = (resolvedTheme === 'dark' ? oneDark : oneLight) as PrismStyle;
+  const preKey = 'pre[class*="language-"]';
+  const codeKey = 'code[class*="language-"]';
+  return {
+    ...base,
+    [preKey]: {
+      ...(base[preKey] ?? {}),
+      background: 'transparent',
+      margin: 0,
+    },
+    [codeKey]: {
+      ...(base[codeKey] ?? {}),
+      background: 'transparent',
+    },
+  };
 }
 
-function languageFromExtension(extension?: string): string {
-  const ext = normalizeExtension(extension);
-  switch (ext) {
-    case '.c':
-    case '.h':
-      return 'c';
-    case '.cc':
-    case '.cpp':
-    case '.cxx':
-    case '.hpp':
-    case '.hxx':
-      return 'cpp';
-    case '.go':
-      return 'go';
-    case '.java':
-      return 'java';
-    case '.kt':
-    case '.kts':
-      return 'kotlin';
-    case '.php':
-      return 'php';
-    case '.py':
-      return 'python';
-    case '.rb':
-      return 'ruby';
-    case '.rs':
-      return 'rust';
-    case '.ts':
-      return 'typescript';
-    case '.tsx':
-      return 'tsx';
-    case '.js':
-    case '.mjs':
-    case '.cjs':
-      return 'javascript';
-    case '.jsx':
-      return 'jsx';
-    case '.json':
-      return 'json';
-    case '.yml':
-    case '.yaml':
-      return 'yaml';
-    case '.md':
-    case '.markdown':
-      return 'markdown';
-    case '.css':
-      return 'css';
-    case '.scss':
-      return 'scss';
-    case '.html':
-    case '.htm':
-      return 'html';
-    case '.xml':
-      return 'xml';
-    case '.sql':
-      return 'sql';
-    case '.cs':
-      return 'csharp';
-    case '.dockerfile':
-      return 'docker';
-    case '.toml':
-      return 'toml';
-    case '.sh':
-      return 'bash';
-    case '.ps1':
-      return 'powershell';
-    case '.ini':
-      return 'ini';
-    case '.env':
-      return 'ini';
-    default:
-      return 'text';
-  }
+function isLocalFileDrag(event: ReactDragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
 }
 
-function iconFromFileName(fileName: string, extension?: string) {
-  const name = fileName.trim().toLowerCase();
-  const ext =
-    normalizeExtension(extension) ||
-    normalizeExtension(name.includes('.') ? `.${name.split('.').pop()}` : '');
-
-  if (name === 'dockerfile' || name.endsWith('.dockerfile')) return FileCode;
-  if (name === 'makefile') return FileCode;
-  if (name === 'license' || name.startsWith('license.')) return FileText;
-  if (name === 'readme' || name.startsWith('readme.')) return FileText;
-  if (name.startsWith('.')) return FileCode;
-
-  if (!ext) return File;
-
-  if (ext === '.json') return FileJson;
-
-  if (
-    ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.svg', '.ico'].includes(ext)
-  ) {
-    return FileImage;
-  }
-
-  if (['.mp3', '.wav', '.flac', '.aac', '.m4a', '.ogg'].includes(ext)) {
-    return FileAudio;
-  }
-
-  if (['.mp4', '.mov', '.mkv', '.webm', '.avi'].includes(ext)) {
-    return FileVideo;
-  }
-
-  if (['.zip', '.7z', '.rar', '.tar', '.gz', '.bz2'].includes(ext)) {
-    return FileArchive;
-  }
-
-  if (['.csv', '.xls', '.xlsx'].includes(ext)) {
-    return FileSpreadsheet;
-  }
-
-  if (['.pdf', '.doc', '.docx', '.rtf', '.odt', '.ppt', '.pptx', '.key'].includes(ext)) {
-    return FileText;
-  }
-
-  if (
-    [
-      '.ts',
-      '.tsx',
-      '.js',
-      '.jsx',
-      '.mjs',
-      '.cjs',
-      '.vue',
-      '.svelte',
-      '.astro',
-      '.go',
-      '.py',
-      '.java',
-      '.kt',
-      '.kts',
-      '.rs',
-      '.rb',
-      '.php',
-      '.c',
-      '.h',
-      '.cc',
-      '.cpp',
-      '.cxx',
-      '.hpp',
-      '.hxx',
-      '.yml',
-      '.yaml',
-      '.toml',
-      '.ini',
-      '.env',
-      '.config',
-      '.conf',
-      '.cfg',
-      '.properties',
-      '.gradle',
-      '.csproj',
-      '.sln',
-      '.vbproj',
-      '.fsproj',
-      '.css',
-      '.scss',
-      '.less',
-      '.html',
-      '.htm',
-      '.xml',
-      '.cshtml',
-      '.razor',
-      '.csx',
-      '.cs',
-      '.sql',
-      '.resx',
-      '.props',
-      '.targets',
-      '.sh',
-      '.ps1',
-      '.bat',
-      '.cmd',
-      '.dockerfile',
-    ].includes(ext)
-  ) {
-    return FileCode;
-  }
-
-  if (['.md', '.markdown', '.txt', '.log'].includes(ext)) {
-    return FileText;
-  }
-
-  return File;
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || target.isContentEditable;
 }
 
-function dirname(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, '');
-  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  if (idx === -1) return path;
-  const dir = trimmed.slice(0, idx);
-  if (/^[a-zA-Z]:$/.test(dir)) return `${dir}\\`;
-  return dir || path;
-}
-
-function joinPath(directory: string, name: string): string {
-  if (!directory) return name;
-  const separator = directory.includes('\\') ? '\\' : '/';
-  if (directory.endsWith('\\') || directory.endsWith('/')) return `${directory}${name}`;
-  return `${directory}${separator}${name}`;
-}
-
-/** 右键菜单 Item / 谓词收到的参数，props 由 showTreeMenu 传入 */
-type MenuArgs = { props?: { node?: FsNode | null } };
-
-const errMessage = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
-
-const isZipNode = (node?: FsNode | null) =>
-  node?.type === 'file' && /\.zip$/i.test(node.name);
-
-const hiddenUnlessFile = ({ props }: MenuArgs) => props?.node?.type !== 'file';
-const hiddenForDriveOrBlank = ({ props }: MenuArgs) =>
-  !props?.node || props.node.type === 'drive';
-
-function isPathEqualOrUnder(path: string, prefix: string): boolean {
-  if (path === prefix) return true;
-  return path.startsWith(`${prefix}\\`) || path.startsWith(`${prefix}/`);
-}
-
-function replacePathPrefix(path: string, oldPrefix: string, newPrefix: string): string {
-  if (!oldPrefix) return path;
-  if (path === oldPrefix) return newPrefix;
-  if (path.startsWith(`${oldPrefix}\\`) || path.startsWith(`${oldPrefix}/`)) {
-    return `${newPrefix}${path.slice(oldPrefix.length)}`;
-  }
-  return path;
-}
-
-type FsNode = {
-  type: NodeType;
-  name: string;
-  path: string;
-  drive: string;
-  extension?: string;
-  size?: number;
-  loadState?: LoadState;
-  error?: string;
-  children?: FsNode[];
-};
-
-/**
- * 剪贴板存整个节点快照而不是路径字符串：粘贴时 name/drive/type/path 四个字段都要用，
- * 存快照可以避免源节点被树刷新替换后拿到脏引用。
- */
-type ClipboardEntry = {
-  mode: 'copy' | 'cut';
-  node: FsNode;
-};
-
-/** 当前正在进行的阻塞型压缩操作，用于禁用菜单项 */
-type BusyOp = 'zip' | 'unzip' | null;
-
-type OpenTab = {
-  id: string;
-  title: string;
-  path: string;
-  drive: string;
-  extension?: string;
-  language: string;
-  content: string;
-  draft: string;
-  loadState: LoadState;
-  error?: string;
-  mode: 'view' | 'edit';
-  isDirty: boolean;
-  saving: boolean;
-};
-
-function updateNodeByPath(
-  nodes: FsNode[],
-  path: string,
-  updater: (node: FsNode) => FsNode,
-): FsNode[] {
-  return nodes.map((node) => {
-    if (node.path === path) return updater(node);
-    if (!node.children?.length) return node;
-    return { ...node, children: updateNodeByPath(node.children, path, updater) };
-  });
-}
-
-function findNodeByPath(nodes: FsNode[], path: string): FsNode | undefined {
-  for (const node of nodes) {
-    if (node.path === path) return node;
-    if (!node.children?.length) continue;
-    const found = findNodeByPath(node.children, path);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function toChildren(listing: DirectoryListing): FsNode[] {
-  const folders: FsNode[] = listing.directories.map((dir) => ({
-    type: 'directory',
-    name: dir.name,
-    path: dir.fullName,
-    drive: dir.drive,
-    loadState: 'idle',
-  }));
-
-  const files: FsNode[] = listing.files.map((file) => ({
-    type: 'file',
-    name: file.name,
-    path: file.fullName,
-    drive: file.drive,
-    extension: file.extension,
-    size: file.length,
-  }));
-
-  folders.sort((a, b) => a.name.localeCompare(b.name));
-  files.sort((a, b) => a.name.localeCompare(b.name));
-
-  return [...folders, ...files];
-}
-
-const FileStoragePage: React.FC = () => {
-  const { theme } = useTheme();
-  const resolvedTheme = useMemo(() => {
-    if (typeof window === 'undefined') return 'light';
-    if (theme === 'system') {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    return theme;
-  }, [theme]);
-  const syntaxStyle = useMemo(() => {
-    const base = resolvedTheme === 'dark' ? oneDark : oneLight;
-    const preKey = 'pre[class*="language-"]';
-    const codeKey = 'code[class*="language-"]';
-
-    return {
-      ...base,
-      [preKey]: {
-        ...(base as any)[preKey],
-        background: 'transparent',
-      },
-      [codeKey]: {
-        ...(base as any)[codeKey],
-        background: 'transparent',
-      },
-    };
-  }, [resolvedTheme]);
+const FileStoragePage = () => {
+  const { resolvedTheme } = useTheme();
+  const syntaxStyle = useMemo(
+    () => buildSyntaxStyle(resolvedTheme),
+    [resolvedTheme],
+  );
 
   const [tree, setTree] = useState<FsNode[]>([]);
   const [openFolders, setOpenFolders] = useState<string[]>([]);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
-  const [activeTab, setActiveTab] = useState<string>('');
+  const [activeTabId, setActiveTabId] = useState<string>('');
   const [loadingDrives, setLoadingDrives] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string>('');
-  const { show: showTreeMenu } = useContextMenu({ id: TREE_CONTEXT_MENU_ID });
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [resizing, setResizing] = useState(false);
 
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [createFileOpen, setCreateFileOpen] = useState(false);
@@ -473,11 +191,81 @@ const FileStoragePage: React.FC = () => {
   const [zipName, setZipName] = useState('');
   const [busyOp, setBusyOp] = useState<BusyOp>(null);
 
+  const [propertyOpen, setPropertyOpen] = useState(false);
+  const [propertyTarget, setPropertyTarget] = useState<FsNode | null>(null);
+
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const confirmResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
+
   const [dropTargetPath, setDropTargetPath] = useState<string>('');
 
+  const [ctxMenu, setCtxMenu] = useState<{
+    node: FsNode;
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+  } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+  const ctxTriggerRef = useRef<HTMLElement | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
-  /** 点「上传文件…」时记下目标目录，file input 的 onChange 里再取用 */
   const pendingUploadDirRef = useRef<{ path: string; drive: string } | null>(null);
+  const dragStartRef = useRef<{ x: number; width: number } | null>(null);
+
+  const askConfirm = useCallback((options: ConfirmState): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if (confirmResolverRef.current) {
+        confirmResolverRef.current(false);
+      }
+      confirmResolverRef.current = resolve;
+      setConfirmState(options);
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((confirmed: boolean) => {
+    const resolver = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmState(null);
+    resolver?.(confirmed);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      confirmResolverRef.current?.(false);
+      confirmResolverRef.current = null;
+    };
+  }, []);
+
+  const selectedNode = useMemo(
+    () => (selectedPath ? findNodeByPath(tree, selectedPath) ?? null : null),
+    [tree, selectedPath],
+  );
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? null,
+    [tabs, activeTabId],
+  );
+
+  const targetDirectory = useMemo(() => {
+    const fallback = tree[0];
+    if (!selectedNode) {
+      if (!fallback) return null;
+      return { path: fallback.path, drive: fallback.drive };
+    }
+    if (selectedNode.type === 'file') {
+      return {
+        path: dirname(selectedNode.path),
+        drive: selectedNode.drive || fallback?.drive || '',
+      };
+    }
+    return { path: selectedNode.path, drive: selectedNode.drive };
+  }, [tree, selectedNode]);
+
+  const activeDrive = useMemo(() => {
+    if (selectedNode?.drive) return selectedNode.drive;
+    return tree[0]?.drive ?? '';
+  }, [selectedNode, tree]);
 
   const refreshDrives = useCallback(async () => {
     setLoadingDrives(true);
@@ -496,8 +284,8 @@ const FileStoragePage: React.FC = () => {
       setTree(driveNodes);
       setOpenFolders(driveNodes.length ? [driveNodes[0].path] : []);
       setSelectedPath(driveNodes.length ? driveNodes[0].path : '');
-    } catch (error: any) {
-      toast.error(`获取盘符失败: ${error?.message ?? String(error)}`);
+    } catch (error) {
+      toast.error('获取盘符失败', errMessage(error));
       setTree([]);
       setOpenFolders([]);
       setSelectedPath('');
@@ -535,15 +323,45 @@ const FileStoragePage: React.FC = () => {
           error: undefined,
         })),
       );
-    } catch (error: any) {
+    } catch (error) {
       setTree((prev) =>
         updateNodeByPath(prev, node.path, (n) => ({
           ...n,
           loadState: 'error',
-          error: error?.message ?? String(error),
+          error: errMessage(error),
         })),
       );
     }
+  }, []);
+
+  const refreshDirectoryNode = useCallback(
+    (path: string) => {
+      const node = findNodeByPath(tree, path);
+      if (node && node.type !== 'file') {
+        setOpenFolders((prev) => (prev.includes(path) ? prev : [...prev, path]));
+        void loadFolderChildren(node, true);
+        return;
+      }
+
+      if (tree.length === 0) {
+        void refreshDrives();
+      }
+    },
+    [tree, loadFolderChildren, refreshDrives],
+  );
+
+  const toggleFolder = useCallback((node: FsNode) => {
+    setSelectedPath(node.path);
+    setOpenFolders((prev) =>
+      prev.includes(node.path)
+        ? prev.filter((p) => p !== node.path)
+        : [...prev, node.path],
+    );
+  }, []);
+
+  const openProperties = useCallback((node: FsNode) => {
+    setPropertyTarget(node);
+    setPropertyOpen(true);
   }, []);
 
   const openFile = useCallback(
@@ -553,7 +371,7 @@ const FileStoragePage: React.FC = () => {
       setSelectedPath(node.path);
 
       if (typeof node.size === 'number' && node.size > MAX_OPEN_BYTES) {
-        toast.error('文件超过 5MB，无法打开');
+        toast.error('文件超过 5MB，无法在线打开');
         return;
       }
 
@@ -564,7 +382,7 @@ const FileStoragePage: React.FC = () => {
 
       const existing = tabs.find((t) => t.id === node.path);
       if (existing) {
-        setActiveTab(existing.id);
+        setActiveTabId(existing.id);
         return;
       }
 
@@ -574,6 +392,8 @@ const FileStoragePage: React.FC = () => {
         path: node.path,
         drive: node.drive,
         extension: extension || undefined,
+        size: node.size,
+        lastWriteTime: node.lastWriteTime,
         language,
         content: '',
         draft: '',
@@ -583,8 +403,8 @@ const FileStoragePage: React.FC = () => {
         saving: false,
       };
 
-      setTabs((prev) => [...prev, tab]);
-      setActiveTab(tab.id);
+      setTabs((prev) => (prev.some((t) => t.id === tab.id) ? prev : [...prev, tab]));
+      setActiveTabId(tab.id);
 
       try {
         const res = await getFileContent(node.path, node.drive);
@@ -607,14 +427,14 @@ const FileStoragePage: React.FC = () => {
               : t,
           ),
         );
-      } catch (error: any) {
+      } catch (error) {
         setTabs((prev) =>
           prev.map((t) =>
             t.id === tab.id
               ? {
                   ...t,
                   loadState: 'error',
-                  error: error?.message ?? String(error),
+                  error: errMessage(error),
                 }
               : t,
           ),
@@ -624,42 +444,66 @@ const FileStoragePage: React.FC = () => {
     [tabs],
   );
 
-  const closeTab = useCallback((tabId: string) => {
-    setTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === tabId);
-      if (idx === -1) return prev;
+  const closeTab = useCallback(
+    async (tabId: string) => {
+      const closing = tabs.find((t) => t.id === tabId);
+      if (!closing) return;
 
-      const closing = prev[idx];
-      if (closing?.isDirty) {
-        const ok = window.confirm('该文件有未保存的修改，确定关闭吗？');
-        if (!ok) return prev;
+      if (closing.isDirty) {
+        const ok = await askConfirm({
+          title: '放弃未保存的修改？',
+          alertTitle: `“${closing.title}” 存在未保存的修改`,
+          description: '关闭此标签页将丢失当前未保存的内容，确定继续吗？',
+          confirmLabel: '放弃并关闭',
+          cancelLabel: '继续编辑',
+          tone: 'warning',
+        });
+        if (!ok) return;
       }
 
-      const nextTabs = prev.filter((t) => t.id !== tabId);
-      setActiveTab((current) => {
-        if (current !== tabId) return current;
-        if (nextTabs.length === 0) return '';
-        const nextIndex = Math.min(idx, nextTabs.length - 1);
-        return nextTabs[nextIndex].id;
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tabId);
+        if (idx === -1) return prev;
+        const nextTabs = prev.filter((t) => t.id !== tabId);
+        setActiveTabId((current) => {
+          if (current !== tabId) return current;
+          if (nextTabs.length === 0) return '';
+          const nextIndex = Math.min(idx, nextTabs.length - 1);
+          return nextTabs[nextIndex].id;
+        });
+        return nextTabs;
       });
-
-      return nextTabs;
-    });
-  }, []);
+    },
+    [tabs, askConfirm],
+  );
 
   const setTabMode = useCallback((tabId: string, mode: OpenTab['mode']) => {
     setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, mode } : t)));
   }, []);
 
-  const discardTabChanges = useCallback((tabId: string) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId
-          ? { ...t, draft: t.content, isDirty: false, mode: 'view' }
-          : t,
-      ),
-    );
-  }, []);
+  const discardTabChanges = useCallback(
+    async (tabId: string) => {
+      const tab = tabs.find((t) => t.id === tabId);
+      if (!tab || !tab.isDirty) return;
+
+      const ok = await askConfirm({
+        title: '撤销未保存的修改？',
+        description: `确定将 “${tab.title}” 恢复为上次保存的内容吗？`,
+        confirmLabel: '放弃修改',
+        tone: 'warning',
+      });
+      if (!ok) return;
+
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? { ...t, draft: t.content, isDirty: false, mode: 'view' }
+            : t,
+        ),
+      );
+    },
+    [tabs, askConfirm],
+  );
 
   const updateTabDraft = useCallback((tabId: string, draft: string) => {
     setTabs((prev) =>
@@ -672,10 +516,7 @@ const FileStoragePage: React.FC = () => {
   const saveTab = useCallback(
     async (tabId: string) => {
       const tab = tabs.find((t) => t.id === tabId);
-      if (!tab) return;
-      if (tab.loadState !== 'loaded') return;
-      if (!tab.isDirty) return;
-      if (tab.saving) return;
+      if (!tab || tab.loadState !== 'loaded' || !tab.isDirty || tab.saving) return;
 
       const nextSize = new Blob([tab.draft]).size;
       if (nextSize > MAX_OPEN_BYTES) {
@@ -697,66 +538,36 @@ const FileStoragePage: React.FC = () => {
               ? {
                   ...t,
                   content: t.draft,
+                  size: nextSize,
                   isDirty: false,
                   saving: false,
                 }
               : t,
           ),
         );
-        toast.success('保存成功');
-      } catch (error: any) {
+        toast.success('保存成功', tab.title);
+      } catch (error) {
         setTabs((prev) =>
           prev.map((t) => (t.id === tabId ? { ...t, saving: false } : t)),
         );
-        toast.error(`保存失败: ${error?.message ?? String(error)}`);
+        toast.error('保存失败', errMessage(error));
       }
     },
     [tabs],
   );
 
-  const targetDirectory = useMemo(() => {
-    const fallback = tree[0];
-    const selected = selectedPath ? findNodeByPath(tree, selectedPath) : undefined;
-
-    if (!selected) {
-      if (!fallback) return null;
-      return { path: fallback.path, drive: fallback.drive };
-    }
-
-    if (selected.type === 'file') {
-      return { path: dirname(selected.path), drive: selected.drive || fallback?.drive || '' };
-    }
-
-    return { path: selected.path, drive: selected.drive };
-  }, [tree, selectedPath]);
-
-  const refreshDirectoryNode = useCallback(
-    (path: string) => {
-      setOpenFolders((prev) => (prev.includes(path) ? prev : [...prev, path]));
-
-      const node = findNodeByPath(tree, path);
-      if (node && node.type !== 'file') {
-        loadFolderChildren(node, true);
-        return;
-      }
-
-      refreshDrives();
-    },
-    [tree, loadFolderChildren, refreshDrives],
-  );
-
-  const openCreateFolderForSelection = useCallback(() => {
+  const openCreateFolder = useCallback(() => {
     setNewFolderName('');
     setCreateFolderOpen(true);
   }, []);
 
-  const openCreateFileForSelection = useCallback(() => {
+  const openCreateFile = useCallback(() => {
     setNewFileName('');
     setNewFileContent('');
     setCreateFileOpen(true);
   }, []);
 
-  const openRenameForNode = useCallback((node: FsNode) => {
+  const openRename = useCallback((node: FsNode) => {
     if (node.type === 'drive') return;
     setRenameTarget(node);
     setRenameValue(node.name);
@@ -764,18 +575,20 @@ const FileStoragePage: React.FC = () => {
   }, []);
 
   const handleRename = useCallback(async () => {
-    if (!renameTarget) return;
-    if (renameTarget.type === 'drive') return;
+    if (!renameTarget || renameTarget.type === 'drive' || renaming) return;
 
     const newName = renameValue.trim();
     if (!newName) {
       toast.error('请输入新名称');
       return;
     }
+    if (newName === renameTarget.name) {
+      setRenameOpen(false);
+      setRenameTarget(null);
+      return;
+    }
 
-    if (renaming) return;
     setRenaming(true);
-
     const oldPath = renameTarget.path;
     const parentPath = dirname(oldPath);
     const newPath = joinPath(parentPath, newName);
@@ -807,28 +620,20 @@ const FileStoragePage: React.FC = () => {
         }),
       );
 
-      setActiveTab((current) => replacePathPrefix(current, oldPath, newPath));
+      setActiveTabId((current) => replacePathPrefix(current, oldPath, newPath));
       setOpenFolders((prev) => prev.map((p) => replacePathPrefix(p, oldPath, newPath)));
       setSelectedPath((prev) => replacePathPrefix(prev, oldPath, newPath));
 
       refreshDirectoryNode(parentPath);
-      toast.success('重命名成功');
+      toast.success('重命名成功', newName);
       setRenameOpen(false);
       setRenameTarget(null);
-    } catch (error: any) {
-      toast.error(`重命名失败: ${error?.message ?? String(error)}`);
+    } catch (error) {
+      toast.error('重命名失败', errMessage(error));
     } finally {
       setRenaming(false);
     }
-  }, [
-    renameTarget,
-    renameValue,
-    renaming,
-    refreshDirectoryNode,
-    setRenaming,
-    setRenameOpen,
-    setRenameTarget,
-  ]);
+  }, [renameTarget, renameValue, renaming, refreshDirectoryNode]);
 
   const handleDelete = useCallback(
     async (node: FsNode) => {
@@ -836,15 +641,28 @@ const FileStoragePage: React.FC = () => {
 
       const affectedTabs = tabs.filter((t) => isPathEqualOrUnder(t.path, node.path));
       const dirtyCount = affectedTabs.filter((t) => t.isDirty).length;
-
       const label = node.type === 'directory' ? '文件夹' : '文件';
-      const ok = window.confirm(`确定删除${label} “${node.name}” 吗？`);
+
+      const ok = await askConfirm({
+        title: `删除${label}`,
+        alertTitle: `确定删除${label} “${node.name}” 吗？`,
+        description:
+          node.type === 'directory'
+            ? '文件夹内的全部内容将被永久删除，无法恢复。'
+            : '删除后无法恢复，请谨慎操作。',
+        confirmLabel: '确认删除',
+        tone: 'danger',
+      });
       if (!ok) return;
 
       if (dirtyCount > 0) {
-        const okDirty = window.confirm(
-          `有 ${dirtyCount} 个打开的文件存在未保存修改，继续删除将丢失修改，是否继续？`,
-        );
+        const okDirty = await askConfirm({
+          title: '存在未保存的修改',
+          alertTitle: `有 ${dirtyCount} 个打开的文件包含未保存内容`,
+          description: '继续删除将丢失这些修改，确定继续吗？',
+          confirmLabel: '仍然删除',
+          tone: 'danger',
+        });
         if (!okDirty) return;
       }
 
@@ -865,7 +683,7 @@ const FileStoragePage: React.FC = () => {
 
         setTabs((prev) => {
           const nextTabs = prev.filter((t) => !isPathEqualOrUnder(t.path, node.path));
-          setActiveTab((current) => {
+          setActiveTabId((current) => {
             if (!current) return '';
             if (nextTabs.some((t) => t.id === current)) return current;
             return nextTabs[0]?.id ?? '';
@@ -874,15 +692,14 @@ const FileStoragePage: React.FC = () => {
         });
 
         refreshDirectoryNode(parentPath);
-        toast.success('删除成功');
-      } catch (error: any) {
-        toast.error(`删除失败: ${error?.message ?? String(error)}`);
+        toast.success('删除成功', node.name);
+      } catch (error) {
+        toast.error('删除失败', errMessage(error));
       }
     },
-    [tabs, refreshDirectoryNode],
+    [tabs, askConfirm, refreshDirectoryNode],
   );
 
-  /** 把任意节点归一成「目标目录」：文件取其父目录，空节点回退到当前选中 */
   const resolveDirectory = useCallback(
     (node?: FsNode | null): { path: string; drive: string } | null => {
       if (!node) return targetDirectory;
@@ -906,10 +723,9 @@ const FileStoragePage: React.FC = () => {
   }, []);
 
   const onFileInputChange = useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) => {
+    (event: ChangeEvent<HTMLInputElement>) => {
       const dir = pendingUploadDirRef.current ?? targetDirectory;
       const files = Array.from(event.target.files ?? []);
-      // 清空 value，否则连续选同一个文件不会再触发 onChange
       event.target.value = '';
       pendingUploadDirRef.current = null;
       if (!dir || files.length === 0) return;
@@ -923,12 +739,12 @@ const FileStoragePage: React.FC = () => {
     try {
       await downloadToDisk(node.path, node.drive, node.name);
     } catch (error) {
-      toast.error(`下载失败: ${errMessage(error)}`);
+      toast.error('下载失败', errMessage(error));
     }
   }, []);
 
   const openZipDialog = useCallback((node: FsNode) => {
-    if (!node || node.type === 'drive') return;
+    if (node.type === 'drive') return;
     setZipTarget(node);
     setZipName(
       node.type === 'directory'
@@ -948,59 +764,85 @@ const FileStoragePage: React.FC = () => {
     }
 
     const finalName = /\.zip$/i.test(name) ? name : `${name}.zip`;
-    // 后端把 zip 写在源路径的同级目录，且已存在时静默 File.Delete —— 先问一句
     const outputDir = dirname(zipTarget.path);
 
     try {
       const listing = await getDirectory(outputDir, zipTarget.drive);
       const exists = (listing?.data?.files ?? []).some((f) => f.name === finalName);
-      if (exists && !window.confirm(`“${finalName}” 已存在，将被覆盖，继续吗？`)) return;
+      if (exists) {
+        const ok = await askConfirm({
+          title: '覆盖已有压缩包？',
+          alertTitle: `“${finalName}” 已存在`,
+          description: '继续打包将覆盖同级目录中的同名文件，确定继续吗？',
+          confirmLabel: '覆盖并打包',
+          tone: 'warning',
+        });
+        if (!ok) return;
+      }
     } catch {
-      // 读不到目录就直接试，让后端报错
+      // Let backend report directory errors
     }
 
     setBusyOp('zip');
     setZipOpen(false);
-    // 后端 ZipFile.CreateFromDirectory 同步阻塞，时长不可预知，只能给不确定态
-    const toastId = toast.loading(`正在打包 “${zipTarget.name}”，大目录可能需要较长时间…`);
+    const toastId = toast.loading(`正在打包 “${zipTarget.name}”`, '大目录可能需要较长时间');
     try {
       const res = await createZipFromPath(zipTarget.path, zipTarget.drive, finalName);
       if (!res?.success) throw new Error(res?.message || '打包失败');
-      toast.success(`已生成 ${finalName}`, { id: toastId });
+      toast.update(toastId, {
+        type: 'success',
+        title: `已生成 ${finalName}`,
+        description: undefined,
+      });
       refreshDirectoryNode(outputDir);
     } catch (error) {
-      toast.error(`打包失败: ${errMessage(error)}`, { id: toastId });
+      toast.update(toastId, {
+        type: 'error',
+        title: '打包失败',
+        description: errMessage(error),
+      });
     } finally {
       setBusyOp(null);
     }
-  }, [zipTarget, zipName, busyOp, refreshDirectoryNode]);
+  }, [zipTarget, zipName, busyOp, askConfirm, refreshDirectoryNode]);
 
   const handleUnzip = useCallback(
     async (node: FsNode) => {
-      if (!node || node.type !== 'file' || busyOp) return;
+      if (node.type !== 'file' || busyOp) return;
 
       const outputName = node.name.replace(/\.zip$/i, '');
-      // 后端解压前会 Directory.Delete(extractDirectory, true)，这是破坏性的，必须点名
-      const ok = window.confirm(
-        `将解压到 “${outputName}” 目录。\n如果该目录已存在，其中的全部内容会被删除后覆盖。是否继续？`,
-      );
+      const ok = await askConfirm({
+        title: '解压压缩包',
+        alertTitle: `将解压到 “${outputName}” 目录`,
+        description: '如果该目录已存在，其中的全部内容将被删除后覆盖，确定继续吗？',
+        confirmLabel: '确认解压',
+        tone: 'warning',
+      });
       if (!ok) return;
 
       const parent = dirname(node.path);
       setBusyOp('unzip');
-      const toastId = toast.loading(`正在解压 “${node.name}”…`);
+      const toastId = toast.loading(`正在解压 “${node.name}”`);
       try {
         const res = await unzipFiles(node.path, node.drive);
         if (!res?.success) throw new Error(res?.message || '解压失败');
-        toast.success(`已解压到 ${outputName}`, { id: toastId });
+        toast.update(toastId, {
+          type: 'success',
+          title: `已解压到 ${outputName}`,
+          description: undefined,
+        });
         refreshDirectoryNode(parent);
       } catch (error) {
-        toast.error(`解压失败: ${errMessage(error)}`, { id: toastId });
+        toast.update(toastId, {
+          type: 'error',
+          title: '解压失败',
+          description: errMessage(error),
+        });
       } finally {
         setBusyOp(null);
       }
     },
-    [busyOp, refreshDirectoryNode],
+    [busyOp, askConfirm, refreshDirectoryNode],
   );
 
   const handlePaste = useCallback(
@@ -1008,14 +850,11 @@ const FileStoragePage: React.FC = () => {
       if (!clipboard || !dir || pasting) return;
       const { mode, node: source } = clipboard;
 
-      // MoveFileRequest/CopyFileRequest 只有一个 Drives 字段（源目标共用），
-      // 且 Windows 下 Directory.Move 跨卷必抛
       if (source.drive !== dir.drive) {
-        toast.error('暂不支持跨盘符的复制/移动');
+        toast.error('暂不支持跨盘符的复制或移动');
         return;
       }
 
-      // 后端 TargetPath 是含文件名的完整路径，不是目标目录
       const targetPath = joinPath(dir.path, source.name);
 
       if (targetPath === source.path) {
@@ -1027,41 +866,45 @@ const FileStoragePage: React.FC = () => {
         return;
       }
 
-      // Directory.Move('/a', '/a/b') 会抛异常，CopyDirectory 会产出错乱结果
       if (source.type === 'directory' && isPathEqualOrUnder(dir.path, source.path)) {
         toast.error('不能把文件夹粘贴到它自己或其子目录中');
         return;
       }
 
-      // 后端行为不一致：File.Copy 静默覆盖，File.Move / Directory.Move 目标已存在会抛，
-      // 所以冲突必须前端问清楚
-      let conflict = false;
-      try {
-        const listing = await getDirectory(dir.path, dir.drive);
-        const entries = [
-          ...(listing?.data?.directories ?? []),
-          ...(listing?.data?.files ?? []),
-        ];
-        conflict = entries.some((x) => x.name === source.name);
-      } catch {
-        // 读不到就交给后端报错
-      }
-
-      if (conflict) {
-        const label = source.type === 'directory' ? '文件夹' : '文件';
-        if (!window.confirm(`目标目录已存在同名${label} “${source.name}”，覆盖吗？`)) return;
-        // 剪切 + 覆盖：Move 不带 overwrite 语义，只能先删目标。复制不需要（Copy 自带覆盖）
-        if (mode === 'cut') {
-          const del = await deleteFile(targetPath, dir.drive);
-          if (!del?.success) {
-            toast.error(del?.message || '覆盖失败');
-            return;
-          }
-        }
-      }
-
       setPasting(true);
       try {
+        let conflict = false;
+        try {
+          const listing = await getDirectory(dir.path, dir.drive);
+          const entries = [
+            ...(listing?.data?.directories ?? []),
+            ...(listing?.data?.files ?? []),
+          ];
+          conflict = entries.some((x) => x.name === source.name);
+        } catch {
+          // Let backend report errors
+        }
+
+        if (conflict) {
+          const label = source.type === 'directory' ? '文件夹' : '文件';
+          const ok = await askConfirm({
+            title: '目标已存在',
+            alertTitle: `已存在同名${label} “${source.name}”`,
+            description: '继续粘贴将覆盖目标目录中的现有内容，确定继续吗？',
+            confirmLabel: '覆盖并粘贴',
+            tone: 'warning',
+          });
+          if (!ok) return;
+
+          if (mode === 'cut') {
+            const delRes = await deleteFile(targetPath, dir.drive);
+            if (!delRes?.success) {
+              toast.error('覆盖失败', delRes?.message || '无法删除目标项');
+              return;
+            }
+          }
+        }
+
         const res =
           mode === 'copy'
             ? await copyFile(source.path, targetPath, dir.drive)
@@ -1069,7 +912,6 @@ const FileStoragePage: React.FC = () => {
         if (!res?.success) throw new Error(res?.message || '粘贴失败');
 
         if (mode === 'cut') {
-          // 与 handleRename 相同的路径重写：打开的 tab / 展开状态 / 选中态都要跟着搬
           setTabs((prev) =>
             prev.map((t) =>
               isPathEqualOrUnder(t.path, source.path)
@@ -1081,7 +923,7 @@ const FileStoragePage: React.FC = () => {
                 : t,
             ),
           );
-          setActiveTab((current) => replacePathPrefix(current, source.path, targetPath));
+          setActiveTabId((current) => replacePathPrefix(current, source.path, targetPath));
           setOpenFolders((prev) =>
             prev.map((p) => replacePathPrefix(p, source.path, targetPath)),
           );
@@ -1092,37 +934,17 @@ const FileStoragePage: React.FC = () => {
         }
 
         refreshDirectoryNode(dir.path);
-        toast.success(mode === 'copy' ? '复制成功' : '移动成功');
-        // 复制保留剪贴板，可连续粘贴到多个目录
+        toast.success(mode === 'copy' ? '复制成功' : '移动成功', source.name);
       } catch (error) {
-        toast.error(`粘贴失败: ${errMessage(error)}`);
+        toast.error('粘贴失败', errMessage(error));
       } finally {
         setPasting(false);
       }
     },
-    [clipboard, pasting, refreshDirectoryNode],
+    [clipboard, pasting, askConfirm, refreshDirectoryNode],
   );
 
-  const onTreeBlankContextMenu = useCallback(
-    (event: React.MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      (showTreeMenu as any)({ event: event.nativeEvent, props: { node: null } });
-    },
-    [showTreeMenu],
-  );
-
-  const onNodeContextMenu = useCallback(
-    (event: React.MouseEvent, node: FsNode) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setSelectedPath(node.path);
-      (showTreeMenu as any)({ event: event.nativeEvent, props: { node } });
-    },
-    [showTreeMenu],
-  );
-
-  // 拖歪一点浏览器就会直接导航到 file://，全局兜住
+  // Global dragover/drop prevention so dropped files never navigate the browser tab
   useEffect(() => {
     const prevent = (event: DragEvent) => event.preventDefault();
     window.addEventListener('dragover', prevent);
@@ -1133,25 +955,21 @@ const FileStoragePage: React.FC = () => {
     };
   }, []);
 
-  /** 只认从系统拖进来的文件。将来做树内拖拽时用自定义 MIME 就能天然区分 */
-  const isLocalFileDrag = (event: React.DragEvent) =>
-    Array.from(event.dataTransfer?.types ?? []).includes('Files');
-
   const dropFilesInto = useCallback(
-    (event: React.DragEvent, dir: { path: string; drive: string } | null) => {
-      // DataTransfer 在回调返回后就被清空，items 必须同步读完
+    (event: ReactDragEvent, dir: { path: string; drive: string } | null) => {
       const items = Array.from(event.dataTransfer.items ?? []);
       const entries = items.map((item) => item.webkitGetAsEntry?.() ?? null);
       const files = Array.from(event.dataTransfer.files ?? []);
 
-      // 拖文件夹时 files 里会混进一个 size 异常、type 为空的伪 File，传上去是垃圾
       const hasDirectory = entries.some((entry) => entry?.isDirectory);
       const uploadable =
         entries.length === files.length
           ? files.filter((_, i) => entries[i]?.isFile !== false)
           : files;
 
-      if (hasDirectory) toast.error('暂不支持拖拽文件夹上传，请先压缩为 zip');
+      if (hasDirectory) {
+        toast.error('暂不支持拖拽文件夹上传，请先压缩为 zip');
+      }
       if (uploadable.length === 0 || !dir) return;
 
       enqueue(uploadable, dir.path, dir.drive);
@@ -1159,30 +977,26 @@ const FileStoragePage: React.FC = () => {
     [enqueue],
   );
 
-  const onNodeDragOver = useCallback((event: React.DragEvent, node: FsNode) => {
-    if (node.type === 'file') return; // 冒泡给父目录
-    if (!isLocalFileDrag(event)) return;
-    event.preventDefault(); // 不 preventDefault 则 drop 根本不会触发
-    event.stopPropagation(); // 鼠标下最内层的目录赢
+  const onNodeDragOver = useCallback((event: ReactDragEvent, node: FsNode) => {
+    if (node.type === 'file' || !isLocalFileDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
     event.dataTransfer.dropEffect = 'copy';
     setDropTargetPath((prev) => (prev === node.path ? prev : node.path));
   }, []);
 
-  const onNodeDragLeave = useCallback((event: React.DragEvent, node: FsNode) => {
-    // 不用 enter/leave 计数：嵌套下极易配平失败把高亮卡住
+  const onNodeDragLeave = useCallback((event: ReactDragEvent, node: FsNode) => {
     const next = event.relatedTarget as Node | null;
     if (next && event.currentTarget.contains(next)) return;
     setDropTargetPath((prev) => (prev === node.path ? '' : prev));
   }, []);
 
   const onNodeDrop = useCallback(
-    (event: React.DragEvent, node: FsNode) => {
-      if (node.type === 'file') return;
-      if (!isLocalFileDrag(event)) return;
+    (event: ReactDragEvent, node: FsNode) => {
+      if (node.type === 'file' || !isLocalFileDrag(event)) return;
       event.preventDefault();
       event.stopPropagation();
       setDropTargetPath('');
-
       setSelectedPath(node.path);
       setOpenFolders((prev) => (prev.includes(node.path) ? prev : [...prev, node.path]));
       dropFilesInto(event, { path: node.path, drive: node.drive });
@@ -1190,15 +1004,14 @@ const FileStoragePage: React.FC = () => {
     [dropFilesInto],
   );
 
-  // 面板空白处兜底。节点 handler 已 stopPropagation，所以只有拖到空白才会走到这里
-  const onPanelDragOver = useCallback((event: React.DragEvent) => {
+  const onPanelDragOver = useCallback((event: ReactDragEvent) => {
     if (!isLocalFileDrag(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
   }, []);
 
   const onPanelDrop = useCallback(
-    (event: React.DragEvent) => {
+    (event: ReactDragEvent) => {
       if (!isLocalFileDrag(event)) return;
       event.preventDefault();
       setDropTargetPath('');
@@ -1212,13 +1025,11 @@ const FileStoragePage: React.FC = () => {
       toast.error('没有可用目标目录');
       return;
     }
-
     const name = newFolderName.trim();
     if (!name) {
       toast.error('请输入文件夹名称');
       return;
     }
-
     if (creatingFolder) return;
 
     setCreatingFolder(true);
@@ -1226,35 +1037,27 @@ const FileStoragePage: React.FC = () => {
       const res = await createDirectory(targetDirectory.path, targetDirectory.drive, name);
       if (!res?.success) throw new Error(res?.message || '创建失败');
 
-      toast.success('文件夹创建成功');
+      toast.success('文件夹创建成功', name);
       setCreateFolderOpen(false);
       setNewFolderName('');
       refreshDirectoryNode(targetDirectory.path);
-    } catch (error: any) {
-      toast.error(`创建失败: ${error?.message ?? String(error)}`);
+    } catch (error) {
+      toast.error('创建失败', errMessage(error));
     } finally {
       setCreatingFolder(false);
     }
-  }, [
-    targetDirectory,
-    newFolderName,
-    creatingFolder,
-    refreshDirectoryNode,
-    setCreatingFolder,
-  ]);
+  }, [targetDirectory, newFolderName, creatingFolder, refreshDirectoryNode]);
 
   const handleCreateFile = useCallback(async () => {
     if (!targetDirectory) {
       toast.error('没有可用目标目录');
       return;
     }
-
     const name = newFileName.trim();
     if (!name) {
       toast.error('请输入文件名');
       return;
     }
-
     if (creatingFile) return;
 
     setCreatingFile(true);
@@ -1267,606 +1070,1226 @@ const FileStoragePage: React.FC = () => {
       );
       if (!res?.success) throw new Error(res?.message || '创建失败');
 
-      toast.success('文件创建成功');
+      toast.success('文件创建成功', name);
       setCreateFileOpen(false);
       setNewFileName('');
       setNewFileContent('');
       refreshDirectoryNode(targetDirectory.path);
-    } catch (error: any) {
-      toast.error(`创建失败: ${error?.message ?? String(error)}`);
+    } catch (error) {
+      toast.error('创建失败', errMessage(error));
     } finally {
       setCreatingFile(false);
     }
-  }, [
-    targetDirectory,
-    newFileName,
-    newFileContent,
-    creatingFile,
-    refreshDirectoryNode,
-  ]);
+  }, [targetDirectory, newFileName, newFileContent, creatingFile, refreshDirectoryNode]);
+
+  const onTreeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (isEditableElement(event.target)) return;
+      if (!selectedNode) return;
+
+      const isMod = event.ctrlKey || event.metaKey;
+
+      if (event.key === 'F2' && selectedNode.type !== 'drive') {
+        event.preventDefault();
+        openRename(selectedNode);
+        return;
+      }
+
+      if (event.key === 'Delete' && selectedNode.type !== 'drive') {
+        event.preventDefault();
+        void handleDelete(selectedNode);
+        return;
+      }
+
+      if (isMod && event.key.toLowerCase() === 'c' && selectedNode.type !== 'drive') {
+        event.preventDefault();
+        setClipboard({ mode: 'copy', node: selectedNode });
+        toast.info('已复制到剪贴板', selectedNode.name);
+        return;
+      }
+
+      if (isMod && event.key.toLowerCase() === 'x' && selectedNode.type !== 'drive') {
+        event.preventDefault();
+        setClipboard({ mode: 'cut', node: selectedNode });
+        toast.info('已剪切到剪贴板', selectedNode.name);
+        return;
+      }
+
+      if (isMod && event.key.toLowerCase() === 'v' && clipboard) {
+        event.preventDefault();
+        void handlePaste(resolveDirectory(selectedNode));
+      }
+    },
+    [selectedNode, clipboard, openRename, handleDelete, handlePaste, resolveDirectory],
+  );
+
+  // Split pane resizer
+  const onResizerPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      dragStartRef.current = { x: event.clientX, width: sidebarWidth };
+      setResizing(true);
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [sidebarWidth],
+  );
+
+  const onResizerPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!dragStartRef.current) return;
+      const delta = event.clientX - dragStartRef.current.x;
+      const next = Math.min(
+        MAX_SIDEBAR_WIDTH,
+        Math.max(MIN_SIDEBAR_WIDTH, dragStartRef.current.width + delta),
+      );
+      setSidebarWidth(next);
+    },
+    [],
+  );
+
+  const onResizerPointerUp = useCallback(() => {
+    dragStartRef.current = null;
+    setResizing(false);
+  }, []);
+
+  const onResizerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 48 : 24;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setSidebarWidth((prev) => Math.max(MIN_SIDEBAR_WIDTH, prev - step));
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setSidebarWidth((prev) => Math.min(MAX_SIDEBAR_WIDTH, prev + step));
+    }
+  }, []);
 
   useEffect(() => {
-    refreshDrives();
+    void refreshDrives();
   }, [refreshDrives]);
 
   useEffect(() => {
     if (!openFolders.length) return;
-
     for (const folderPath of openFolders) {
       const node = findNodeByPath(tree, folderPath);
-      if (!node) continue;
-      if (node.type === 'file') continue;
+      if (!node || node.type === 'file') continue;
       if (!node.loadState || node.loadState === 'idle') {
-        loadFolderChildren(node);
+        void loadFolderChildren(node);
       }
     }
   }, [openFolders, tree, loadFolderChildren]);
 
   useEffect(() => {
     if (tabs.length === 0) return;
-    if (tabs.some((t) => t.id === activeTab)) return;
-    setActiveTab(tabs[0].id);
-  }, [tabs, activeTab]);
+    if (tabs.some((t) => t.id === activeTabId)) return;
+    setActiveTabId(tabs[0].id);
+  }, [tabs, activeTabId]);
 
-  const treeBody = useMemo(() => {
-    if (loadingDrives) {
-      return (
-        <div className="fs-tree-status">
-          <div className="fs-tree-skeleton" />
-          <div className="fs-tree-skeleton" />
-          <div className="fs-tree-skeleton" />
-        </div>
+  const breadcrumbItems = useMemo<BreadcrumbItem[]>(() => {
+    if (!selectedNode) {
+      return activeDrive ? [{ label: activeDrive }] : [{ label: '根目录' }];
+    }
+    const segments = buildPathSegments(selectedNode.path, selectedNode.drive);
+    return segments.map((seg, index) => {
+      const isLast = index === segments.length - 1;
+      if (isLast) return { label: seg.label };
+      return {
+        label: seg.label,
+        onClick: () => {
+          setSelectedPath(seg.path);
+          setOpenFolders((prev) => (prev.includes(seg.path) ? prev : [...prev, seg.path]));
+        },
+      };
+    });
+  }, [selectedNode, activeDrive]);
+
+  const filteredTree = useMemo(
+    () => (searchQuery.trim() ? filterTreeNodes(tree, searchQuery) : tree),
+    [tree, searchQuery],
+  );
+
+  const buildContextMenuItems = useCallback(
+    (node: FsNode): ContextMenuItem[] => {
+      const items: ContextMenuItem[] = [];
+      const pasteDir = resolveDirectory(node);
+      const canPaste = Boolean(
+        clipboard && !pasting && pasteDir && pasteDir.drive === clipboard.node.drive,
       );
+
+      if (node.type === 'file') {
+        items.push({
+          id: 'open',
+          label: '打开',
+          icon: <FileText size={15} strokeWidth={1.75} />,
+          onSelect: () => void openFile(node),
+        });
+        items.push({
+          id: 'download',
+          label: '下载',
+          icon: <Download size={15} strokeWidth={1.75} />,
+          onSelect: () => void handleDownload(node),
+        });
+      }
+
+      if (node.type !== 'file') {
+        items.push({
+          id: 'new-folder',
+          label: '新建文件夹',
+          icon: <FolderPlus size={15} strokeWidth={1.75} />,
+          onSelect: () => {
+            setSelectedPath(node.path);
+            openCreateFolder();
+          },
+        });
+        items.push({
+          id: 'new-file',
+          label: '新建文件',
+          icon: <FilePlus size={15} strokeWidth={1.75} />,
+          onSelect: () => {
+            setSelectedPath(node.path);
+            openCreateFile();
+          },
+        });
+        items.push({
+          id: 'upload',
+          label: '上传文件',
+          icon: <Upload size={15} strokeWidth={1.75} />,
+          onSelect: () => {
+            setSelectedPath(node.path);
+            pickFilesFor({ path: node.path, drive: node.drive });
+          },
+        });
+      }
+
+      if (node.type !== 'drive') {
+        items.push({
+          id: 'copy',
+          label: '复制',
+          icon: <Copy size={15} strokeWidth={1.75} />,
+          onSelect: () => {
+            setClipboard({ mode: 'copy', node });
+            toast.info('已复制到剪贴板', node.name);
+          },
+        });
+        items.push({
+          id: 'cut',
+          label: '剪切',
+          icon: <Scissors size={15} strokeWidth={1.75} />,
+          onSelect: () => {
+            setClipboard({ mode: 'cut', node });
+            toast.info('已剪切到剪贴板', node.name);
+          },
+        });
+      }
+
+      items.push({
+        id: 'paste',
+        label: clipboard ? `粘贴 “${clipboard.node.name}”` : '粘贴',
+        icon: <ClipboardPaste size={15} strokeWidth={1.75} />,
+        disabled: !canPaste,
+        onSelect: () => void handlePaste(pasteDir),
+      });
+
+      if (node.type !== 'drive') {
+        items.push({
+          id: 'zip',
+          label: '打包为 ZIP',
+          icon: <FileArchive size={15} strokeWidth={1.75} />,
+          disabled: busyOp !== null,
+          onSelect: () => openZipDialog(node),
+        });
+      }
+
+      if (isZipNode(node)) {
+        items.push({
+          id: 'unzip',
+          label: '解压到当前目录',
+          icon: <PackageOpen size={15} strokeWidth={1.75} />,
+          disabled: busyOp !== null,
+          onSelect: () => void handleUnzip(node),
+        });
+      }
+
+      items.push({
+        id: 'property',
+        label: '属性',
+        icon: <Info size={15} strokeWidth={1.75} />,
+        onSelect: () => openProperties(node),
+      });
+
+      if (node.type !== 'drive') {
+        items.push({
+          id: 'rename',
+          label: '重命名',
+          icon: <PencilLine size={15} strokeWidth={1.75} />,
+          onSelect: () => openRename(node),
+        });
+      }
+
+      items.push({
+        id: 'refresh',
+        label: '刷新',
+        icon: <RefreshCw size={15} strokeWidth={1.75} />,
+        onSelect: () =>
+          refreshDirectoryNode(node.type === 'file' ? dirname(node.path) : node.path),
+      });
+
+      if (node.type !== 'drive') {
+        items.push({
+          id: 'delete',
+          label: '删除',
+          icon: <Trash2 size={15} strokeWidth={1.75} />,
+          destructive: true,
+          onSelect: () => void handleDelete(node),
+        });
+      }
+
+      return items;
+    },
+    [
+      clipboard,
+      pasting,
+      busyOp,
+      resolveDirectory,
+      openFile,
+      handleDownload,
+      openCreateFolder,
+      openCreateFile,
+      pickFilesFor,
+      handlePaste,
+      openZipDialog,
+      handleUnzip,
+      openProperties,
+      openRename,
+      refreshDirectoryNode,
+      handleDelete,
+    ],
+  );
+
+  const closeContextMenu = useCallback((restoreFocus = false) => {
+    setCtxMenu(null);
+    if (restoreFocus) {
+      ctxTriggerRef.current?.focus({ preventScroll: true });
     }
+  }, []);
 
-    if (tree.length === 0) {
-      return <div className="fs-tree-status">暂无可用盘符</div>;
+  const openContextMenuAt = useCallback(
+    (node: FsNode, x: number, y: number, trigger: HTMLElement) => {
+      ctxTriggerRef.current = trigger;
+      setSelectedPath(node.path);
+      const estW = 208;
+      const estH = 300;
+      const left = Math.max(8, Math.min(x, window.innerWidth - estW - 8));
+      const top = Math.max(8, Math.min(y, window.innerHeight - estH - 8));
+      setCtxMenu({ node, x, y, left, top });
+    },
+    [],
+  );
+
+  const handleRowContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>, node: FsNode) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openContextMenuAt(node, event.clientX, event.clientY, event.currentTarget);
+    },
+    [openContextMenuAt],
+  );
+
+  const handleRowContextMenuKey = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>, node: FsNode) => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        openContextMenuAt(node, rect.left + 12, rect.bottom + 4, event.currentTarget);
+        return true;
+      }
+      return false;
+    },
+    [openContextMenuAt],
+  );
+
+  useLayoutEffect(() => {
+    const el = ctxMenuRef.current;
+    if (!ctxMenu || !el) return;
+    const left = Math.max(8, Math.min(ctxMenu.x, window.innerWidth - el.offsetWidth - 8));
+    const top = Math.max(8, Math.min(ctxMenu.y, window.innerHeight - el.offsetHeight - 8));
+    if (left !== ctxMenu.left || top !== ctxMenu.top) {
+      setCtxMenu((prev) => (prev ? { ...prev, left, top } : null));
     }
+  }, [ctxMenu]);
 
-    const isCutSource = (node: FsNode) =>
-      clipboard?.mode === 'cut' && isPathEqualOrUnder(node.path, clipboard.node.path);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    ctxMenuRef.current
+      ?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')
+      ?.focus({ preventScroll: true });
 
-    const renderNodes = (nodes: FsNode[]) =>
-      nodes.map((node) => {
-        if (node.type === 'file') {
-          const isSelected = selectedPath === node.path;
-          const Icon = iconFromFileName(node.name, node.extension);
-          return (
-            <div
-              key={node.path}
+    const onPointerDown = (event: PointerEvent) => {
+      if (!ctxMenuRef.current?.contains(event.target as Node)) {
+        closeContextMenu(false);
+      }
+    };
+    const onViewportChange = (event: Event) => {
+      if (event.target instanceof Node && ctxMenuRef.current?.contains(event.target)) return;
+      closeContextMenu(false);
+    };
+
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onViewportChange);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('resize', onViewportChange);
+    };
+  }, [ctxMenu, closeContextMenu]);
+
+  const onCtxMenuKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const buttons = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+      );
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeContextMenu(true);
+        return;
+      }
+      if (buttons.length === 0) return;
+      const currentIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      let nextIdx = -1;
+      if (event.key === 'ArrowDown') nextIdx = (currentIdx + 1) % buttons.length;
+      else if (event.key === 'ArrowUp')
+        nextIdx = currentIdx <= 0 ? buttons.length - 1 : currentIdx - 1;
+      else if (event.key === 'Home') nextIdx = 0;
+      else if (event.key === 'End') nextIdx = buttons.length - 1;
+      if (nextIdx >= 0) {
+        event.preventDefault();
+        buttons[nextIdx]?.focus({ preventScroll: true });
+      }
+    },
+    [closeContextMenu],
+  );
+
+  const ctxMenuItems = useMemo(
+    () => (ctxMenu ? buildContextMenuItems(ctxMenu.node) : []),
+    [ctxMenu, buildContextMenuItems],
+  );
+
+  const renderTreeNodes = (nodes: FsNode[], depth: number) =>
+    nodes.map((node) => {
+      const isSelected = selectedPath === node.path;
+      const isCut =
+        clipboard?.mode === 'cut' && isPathEqualOrUnder(node.path, clipboard.node.path);
+      const isDropTarget = dropTargetPath === node.path;
+      const indent = depth * 14 + 8;
+
+      if (node.type === 'file') {
+        const Icon = iconFromFileName(node.name, node.extension);
+        return (
+          <div key={node.path} className={styles.treeRowWrap}>
+            <button
+              type="button"
+              role="treeitem"
+              aria-selected={isSelected}
               className={[
-                'fs-tree-clickable',
-                isSelected && 'fs-tree-selected',
-                isCutSource(node) && 'fs-tree-cut',
+                styles.treeRow,
+                isSelected ? styles.treeRowSelected : '',
+                isCut ? styles.treeRowCut : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
-              role="button"
-              tabIndex={0}
-              onClick={() => openFile(node)}
-              onContextMenu={(e) => onNodeContextMenu(e, node)}
+              style={{ paddingLeft: indent }}
+              onClick={(e) => {
+                e.stopPropagation();
+                void openFile(node);
+              }}
+              onContextMenu={(e) => handleRowContextMenu(e, node)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') openFile(node);
+                if (handleRowContextMenuKey(e, node)) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void openFile(node);
+                }
               }}
             >
-              <TreeFileItem icon={Icon}>{node.name}</TreeFileItem>
-            </div>
-          );
-        }
+              <span className={styles.chevronPlaceholder} aria-hidden="true" />
+              <span className={styles.nodeIcon} aria-hidden="true">
+                <Icon size={15} strokeWidth={1.75} />
+              </span>
+              <span className={styles.nodeLabel} title={node.path}>
+                {node.name}
+              </span>
+              {typeof node.size === 'number' && (
+                <span className={styles.nodeMeta}>{formatFileSize(node.size)}</span>
+              )}
+            </button>
+          </div>
+        );
+      }
 
-        const isReady = node.loadState === 'loaded';
-        const isLoading = node.loadState === 'loading';
-        const isError = node.loadState === 'error';
+      const isExpanded = searchQuery.trim()
+        ? true
+        : openFolders.includes(node.path);
+      const isLoading = node.loadState === 'loading';
+      const isError = node.loadState === 'error';
+      const isLoaded = node.loadState === 'loaded';
+      const FolderIcon =
+        node.type === 'drive' ? HardDrive : isExpanded ? FolderOpen : Folder;
 
-        const isSelected = selectedPath === node.path;
-
-        return (
-          <FolderItem key={node.path} value={node.path}>
-            {/* 这个 div 只包 header 行、不包 FolderContent，所以 drop 高亮不会渗到子节点 */}
-            <div
+      return (
+        <div key={node.path} role="treeitem" aria-expanded={isExpanded} aria-selected={isSelected}>
+          <div
+            className={[
+              styles.treeRowWrap,
+              isDropTarget ? styles.treeRowDropActive : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            onDragOver={(e) => onNodeDragOver(e, node)}
+            onDragLeave={(e) => onNodeDragLeave(e, node)}
+            onDrop={(e) => onNodeDrop(e, node)}
+          >
+            <button
+              type="button"
               className={[
-                isSelected && 'fs-tree-selected',
-                dropTargetPath === node.path && 'fs-drop-active',
-                isCutSource(node) && 'fs-tree-cut',
+                styles.treeRow,
+                isSelected ? styles.treeRowSelected : '',
+                isCut ? styles.treeRowCut : '',
               ]
                 .filter(Boolean)
-                .join(' ') || undefined}
-              onClickCapture={() => setSelectedPath(node.path)}
-              onContextMenu={(e) => onNodeContextMenu(e, node)}
-              onDragOver={(e) => onNodeDragOver(e, node)}
-              onDragLeave={(e) => onNodeDragLeave(e, node)}
-              onDrop={(e) => onNodeDrop(e, node)}
+                .join(' ')}
+              style={{ paddingLeft: indent }}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFolder(node);
+              }}
+              onContextMenu={(e) => handleRowContextMenu(e, node)}
+              onKeyDown={(e) => {
+                if (handleRowContextMenuKey(e, node)) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  toggleFolder(node);
+                } else if (e.key === 'ArrowRight' && !isExpanded) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  toggleFolder(node);
+                } else if (e.key === 'ArrowLeft' && isExpanded) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  toggleFolder(node);
+                }
+              }}
             >
-              <FolderTrigger>{node.name}</FolderTrigger>
-            </div>
-            <FolderContent>
+              <span
+                className={[
+                  styles.chevron,
+                  isExpanded ? styles.chevronOpen : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                aria-hidden="true"
+              >
+                <ChevronRight size={14} strokeWidth={1.75} />
+              </span>
+              <span className={styles.nodeIcon} aria-hidden="true">
+                <FolderIcon size={15} strokeWidth={1.75} />
+              </span>
+              <span className={styles.nodeLabel} title={node.path}>
+                {node.name}
+              </span>
+            </button>
+          </div>
+
+          {isExpanded && (
+            <div role="group">
               {isLoading && (
-                <div className="fs-tree-status fs-tree-status-inline">
-                  <Loader2 className="fs-spin" />
+                <div className={styles.treeStatus} style={{ paddingLeft: indent + 20 }}>
+                  <Loader2 size={13} strokeWidth={1.75} className={styles.spin} />
                   加载中...
                 </div>
               )}
 
               {isError && (
-                <div className="fs-tree-status fs-tree-error">
-                  <div className="fs-tree-error-text">
-                    加载失败：{node.error ?? '未知错误'}
-                  </div>
+                <div className={styles.treeError} style={{ paddingLeft: indent + 20 }}>
+                  <span>加载失败：{node.error ?? '未知错误'}</span>
                   <Button
-                    variant="outline"
+                    variant="secondary"
                     size="sm"
-                    onClick={() => loadFolderChildren(node, true)}
+                    onClick={() => void loadFolderChildren(node, true)}
                   >
                     重试
                   </Button>
                 </div>
               )}
 
-              {isReady && (!node.children || node.children.length === 0) && (
-                <div className="fs-tree-status fs-tree-status-inline">空目录</div>
+              {isLoaded && (!node.children || node.children.length === 0) && (
+                <div className={styles.treeStatus} style={{ paddingLeft: indent + 20 }}>
+                  空目录
+                </div>
               )}
 
-              {node.children && node.children.length > 0 && renderNodes(node.children)}
-            </FolderContent>
-          </FolderItem>
-        );
-      });
-
-    return (
-      <Files open={openFolders} onOpenChange={setOpenFolders} className="fs-tree-files">
-        {renderNodes(tree)}
-      </Files>
-    );
-  }, [
-    loadingDrives,
-    tree,
-    openFolders,
-    selectedPath,
-    openFile,
-    loadFolderChildren,
-    onNodeContextMenu,
-    clipboard,
-    dropTargetPath,
-    onNodeDragOver,
-    onNodeDragLeave,
-    onNodeDrop,
-  ]);
-
-  return (
-    <div className="fs-shell">
-      <aside className="fs-panel fs-tree">
-        <div className="fs-panel-header">
-          <div className="fs-panel-title">
-            <HardDrive className="fs-icon" />
-            文件目录
-          </div>
-          <div className="fs-panel-actions">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label="新建">
-                  <Plus />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  onSelect={() => {
-                    openCreateFolderForSelection();
-                  }}
-                  className="fs-menu-item"
-                >
-                  <FolderPlus className="fs-menu-icon" />
-                  新建文件夹
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    openCreateFileForSelection();
-                  }}
-                  className="fs-menu-item"
-                >
-                  <FilePlus className="fs-menu-icon" />
-                  新建文件
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => pickFilesFor(targetDirectory)}
-              disabled={!targetDirectory}
-              aria-label="上传文件"
-              title={
-                targetDirectory ? `上传到 ${targetDirectory.path}` : '请先选择一个目录'
-              }
-            >
-              <Upload />
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={refreshDrives}
-              disabled={loadingDrives}
-              aria-label="刷新"
-            >
-              <RefreshCw className={loadingDrives ? 'fs-spin' : ''} />
-            </Button>
-          </div>
-        </div>
-        <div
-          className="fs-panel-body custom-scrollbar"
-          onContextMenu={onTreeBlankContextMenu}
-          onDragOver={onPanelDragOver}
-          onDrop={onPanelDrop}
-        >
-          {treeBody}
-        </div>
-
-        <UploadQueue
-          tasks={uploadTasks}
-          onCancel={cancelTask}
-          onRetry={retryTask}
-          onClear={clearFinished}
-        />
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={onFileInputChange}
-        />
-      </aside>
-
-      <main className="fs-panel fs-viewer">
-        <div className="fs-panel-header">
-          <div className="fs-panel-title">文件预览</div>
-        </div>
-        <div className="fs-panel-body fs-viewer-body">
-          {tabs.length === 0 ? (
-            <div className="fs-empty">
-              <div className="fs-empty-title">从左侧选择文件打开</div>
-              <div className="fs-empty-subtitle">支持多个文件以 Tab 方式并排查看</div>
+              {node.children && node.children.length > 0 && renderTreeNodes(node.children, depth + 1)}
             </div>
-          ) : (
-            <Tabs
-              value={activeTab}
-              onValueChange={setActiveTab}
-              className="fs-tabs-root"
-            >
-              <TabsList className="fs-tabs-list w-full">
-                {tabs.map((tab) => (
-                  <TabsTrigger key={tab.id} value={tab.id} asChild>
-                    <div className="fs-tab-trigger">
-                      <span className="fs-tab-title" title={tab.path}>
-                        {tab.title}
-                        {tab.isDirty && <span className="fs-tab-dirty">*</span>}
-                      </span>
-                      <button
-                        type="button"
-                        className="fs-tab-close"
-                        aria-label="关闭"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          closeTab(tab.id);
-                        }}
-                      >
-                        <X className="fs-tab-close-icon" />
-                      </button>
-                    </div>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-
-              {tabs.map((tab) => (
-                <TabsContent key={tab.id} value={tab.id} className="fs-tab-content">
-                  {tab.loadState === 'loading' && (
-                    <div className="fs-editor-status">
-                      <Loader2 className="fs-spin" />
-                      读取中...
-                    </div>
-                  )}
-
-                  {tab.loadState === 'error' && (
-                    <div className="fs-editor-status fs-editor-error">
-                      读取失败：{tab.error ?? '未知错误'}
-                    </div>
-                  )}
-
-                  {tab.loadState === 'loaded' && (
-                    <div className="fs-editor-wrap">
-                      <div className="fs-editor-toolbar">
-                        <div className="fs-editor-meta" title={tab.path}>
-                          <span className="fs-editor-path">{tab.path}</span>
-                          {tab.isDirty && <span className="fs-editor-dirty">未保存</span>}
-                        </div>
-                        <div className="fs-editor-actions">
-                          <Button
-                            size="sm"
-                            onClick={() => saveTab(tab.id)}
-                            disabled={!tab.isDirty || tab.saving}
-                          >
-                            {tab.saving ? '保存中...' : '保存'}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => discardTabChanges(tab.id)}
-                            disabled={!tab.isDirty || tab.saving}
-                          >
-                            取消
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant={tab.mode === 'edit' ? 'secondary' : 'outline'}
-                            onClick={() =>
-                              setTabMode(tab.id, tab.mode === 'edit' ? 'view' : 'edit')
-                            }
-                            disabled={tab.saving}
-                          >
-                            {tab.mode === 'edit' ? '预览' : '编辑'}
-                          </Button>
-                        </div>
-                      </div>
-
-                      {tab.mode === 'edit' ? (
-                        <Textarea
-                          value={tab.draft}
-                          onChange={(e) => updateTabDraft(tab.id, e.target.value)}
-                          onKeyDown={(e) => {
-                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                              e.preventDefault();
-                              void saveTab(tab.id);
-                            }
-                          }}
-                          className="fs-editor-input custom-scrollbar"
-                        />
-                      ) : (
-                        <SyntaxHighlighter
-                          language={tab.language}
-                          style={syntaxStyle}
-                          className="fs-editor custom-scrollbar"
-                          customStyle={{
-                            margin: 0,
-                            background: 'var(--background)',
-                            padding: '12px',
-                          }}
-                          codeTagProps={{
-                            style: {
-                              background: 'transparent',
-                              display: 'block',
-                              width: '100%',
-                            },
-                          }}
-                          wrapLongLines
-                        >
-                          {tab.draft}
-                        </SyntaxHighlighter>
-                      )}
-                    </div>
-                  )}
-                </TabsContent>
-              ))}
-            </Tabs>
           )}
         </div>
-      </main>
+      );
+    });
 
-      {/*
-        菜单项按右键的上下文用 hidden 谓词收敛，而不是 13 项全平铺：
-        空白/盘符 3 行、目录 9 行、普通文件 11 行、zip 文件 12 行。
-      */}
-      <Menu id={TREE_CONTEXT_MENU_ID} className="fs-context-menu">
-        <Item
-          hidden={hiddenUnlessFile}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node?.type === 'file') void openFile(node);
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <FileText className="fs-context-menu-icon" />
-            打开
+  const canPasteSelection = Boolean(
+    clipboard && !pasting && targetDirectory && targetDirectory.drive === clipboard.node.drive,
+  );
+
+  const activeFileNode = useMemo(
+    () => (activeTab ? findNodeByPath(tree, activeTab.path) ?? null : null),
+    [tree, activeTab],
+  );
+
+  const workspaceStyle = sidebarCollapsed
+    ? undefined
+    : ({ '--fs-sidebar-width': `${sidebarWidth}px` } as CSSProperties);
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.topBar}>
+        <div className={styles.topLeft}>
+          <div className={styles.titleRow}>
+            <h1 className={styles.title}>文件管理</h1>
+            {activeDrive && (
+              <Badge
+                tone="neutral"
+                size="sm"
+                icon={<HardDrive size={12} strokeWidth={1.75} />}
+              >
+                {activeDrive}
+              </Badge>
+            )}
           </div>
-        </Item>
-
-        <Item
-          hidden={hiddenUnlessFile}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node?.type === 'file') void handleDownload(node);
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <Download className="fs-context-menu-icon" />
-            下载
+          <div className={styles.breadcrumbRow}>
+            <Breadcrumb items={breadcrumbItems} ariaLabel="当前路径" />
           </div>
-        </Item>
+        </div>
 
-        <Separator hidden={hiddenUnlessFile} />
-
-        <Submenu
-          label={
-            <div className="fs-context-menu-row">
-              <Plus className="fs-context-menu-icon" />
-              新建
-            </div>
-          }
-          disabled={!targetDirectory}
-        >
-          <Item onClick={() => openCreateFolderForSelection()}>
-            <div className="fs-context-menu-row">
-              <FolderPlus className="fs-context-menu-icon" />
-              新建文件夹
-            </div>
-          </Item>
-          <Item onClick={() => openCreateFileForSelection()}>
-            <div className="fs-context-menu-row">
-              <FilePlus className="fs-context-menu-icon" />
-              新建文件
-            </div>
-          </Item>
-          <Separator />
-          <Item
-            onClick={({ props }: MenuArgs) => pickFilesFor(resolveDirectory(props?.node))}
+        <div className={styles.topActions}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!targetDirectory}
+            onClick={openCreateFolder}
           >
-            <div className="fs-context-menu-row">
-              <Upload className="fs-context-menu-icon" />
-              上传文件…
+            <FolderPlus size={15} strokeWidth={1.75} aria-hidden="true" />
+            新建文件夹
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!targetDirectory}
+            onClick={openCreateFile}
+          >
+            <FilePlus size={15} strokeWidth={1.75} aria-hidden="true" />
+            新建文件
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!targetDirectory}
+            onClick={() => pickFilesFor(targetDirectory)}
+          >
+            <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
+            上传文件
+          </Button>
+          <Tooltip content="刷新目录树">
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
+              aria-label="刷新"
+              disabled={loadingDrives}
+              onClick={() => void refreshDrives()}
+            >
+              <RefreshCw
+                size={15}
+                strokeWidth={1.75}
+                className={loadingDrives ? styles.spin : undefined}
+                aria-hidden="true"
+              />
+            </Button>
+          </Tooltip>
+        </div>
+      </header>
+
+      <div
+        className={[
+          styles.workspace,
+          sidebarCollapsed ? styles.workspaceCollapsed : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        style={workspaceStyle}
+      >
+        {!sidebarCollapsed && (
+          <aside className={styles.sidebar} onKeyDown={onTreeKeyDown}>
+            <div className={styles.sidebarHeader}>
+              <span className={styles.sidebarTitle}>
+                <HardDrive size={14} strokeWidth={1.75} aria-hidden="true" />
+                文件目录
+              </span>
+              <Tooltip content="收起目录栏">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  aria-label="收起目录栏"
+                  onClick={() => setSidebarCollapsed(true)}
+                >
+                  <PanelLeftClose size={15} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+              </Tooltip>
             </div>
-          </Item>
-        </Submenu>
 
-        <Separator />
+            <div className={`${styles.searchWrap} ${styles.srLabelField}`}>
+              <SearchField
+                label="筛选已加载文件"
+                value={searchQuery}
+                onValueChange={setSearchQuery}
+                placeholder="筛选已加载文件或目录..."
+              />
+            </div>
 
-        <Item
-          hidden={hiddenForDriveOrBlank}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node) setClipboard({ mode: 'copy', node });
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <Copy className="fs-context-menu-icon" />
-            复制
-          </div>
-        </Item>
+            {selectedNode && (
+              <div className={styles.contextBar} role="toolbar" aria-label="选中项操作">
+                {selectedNode.type === 'file' && (
+                  <>
+                    <Tooltip content="打开文件">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label="打开文件"
+                        onClick={() => void openFile(selectedNode)}
+                      >
+                        <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content="下载">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label="下载"
+                        onClick={() => void handleDownload(selectedNode)}
+                      >
+                        <Download size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                  </>
+                )}
 
-        <Item
-          hidden={hiddenForDriveOrBlank}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node) setClipboard({ mode: 'cut', node });
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <Scissors className="fs-context-menu-icon" />
-            剪切
-          </div>
-        </Item>
+                {selectedNode.type !== 'drive' && (
+                  <>
+                    <Tooltip content="重命名 (F2)">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label="重命名"
+                        onClick={() => openRename(selectedNode)}
+                      >
+                        <PencilLine size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content="复制 (Ctrl+C)">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label="复制"
+                        onClick={() => {
+                          setClipboard({ mode: 'copy', node: selectedNode });
+                          toast.info('已复制到剪贴板', selectedNode.name);
+                        }}
+                      >
+                        <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                    <Tooltip content="剪切 (Ctrl+X)">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label="剪切"
+                        onClick={() => {
+                          setClipboard({ mode: 'cut', node: selectedNode });
+                          toast.info('已剪切到剪贴板', selectedNode.name);
+                        }}
+                      >
+                        <Scissors size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                  </>
+                )}
 
-        <Item
-          disabled={({ props }: MenuArgs) => {
-            if (!clipboard || pasting) return true;
-            const dir = resolveDirectory(props?.node);
-            // 跨盘符直接禁用：后端 DTO 只有一个 Drives 字段
-            return !dir || dir.drive !== clipboard.node.drive;
-          }}
-          onClick={({ props }: MenuArgs) => void handlePaste(resolveDirectory(props?.node))}
-        >
-          <div className="fs-context-menu-row">
-            <ClipboardPaste className="fs-context-menu-icon" />
-            {clipboard ? `粘贴 “${clipboard.node.name}”` : '粘贴'}
-          </div>
-        </Item>
+                <Tooltip content="粘贴 (Ctrl+V)">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
+                    aria-label="粘贴"
+                    disabled={!canPasteSelection}
+                    onClick={() => void handlePaste(resolveDirectory(selectedNode))}
+                  >
+                    <ClipboardPaste size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                </Tooltip>
 
-        <Separator hidden={hiddenForDriveOrBlank} />
+                {selectedNode.type !== 'drive' && (
+                  <>
+                    <span className={styles.contextDivider} aria-hidden="true" />
+                    <Tooltip content="打包为 ZIP">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        aria-label="打包为 ZIP"
+                        disabled={busyOp !== null}
+                        onClick={() => openZipDialog(selectedNode)}
+                      >
+                        <FileArchive size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                    {isZipNode(selectedNode) && (
+                      <Tooltip content="解压到当前目录">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          iconOnly
+                          aria-label="解压"
+                          disabled={busyOp !== null}
+                          onClick={() => void handleUnzip(selectedNode)}
+                        >
+                          <PackageOpen size={14} strokeWidth={1.75} aria-hidden="true" />
+                        </Button>
+                      </Tooltip>
+                    )}
+                  </>
+                )}
 
-        <Item
-          hidden={hiddenForDriveOrBlank}
-          disabled={() => busyOp !== null}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node) openZipDialog(node);
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <FileArchive className="fs-context-menu-icon" />
-            打包为 ZIP…
-          </div>
-        </Item>
+                <Tooltip content="属性">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
+                    aria-label="属性"
+                    onClick={() => openProperties(selectedNode)}
+                  >
+                    <Info size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                </Tooltip>
 
-        <Item
-          hidden={({ props }: MenuArgs) => !isZipNode(props?.node)}
-          disabled={() => busyOp !== null}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node) void handleUnzip(node);
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <PackageOpen className="fs-context-menu-icon" />
-            解压到当前目录
-          </div>
-        </Item>
+                {selectedNode.type !== 'drive' && (
+                  <Tooltip content="删除 (Delete)">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      aria-label="删除"
+                      onClick={() => void handleDelete(selectedNode)}
+                    >
+                      <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
+                )}
+              </div>
+            )}
 
-        <Separator hidden={hiddenForDriveOrBlank} />
+            {clipboard && (
+              <div className={styles.clipboardBanner}>
+                <div className={styles.clipboardText}>
+                  <Badge tone={clipboard.mode === 'cut' ? 'warning' : 'info'} size="sm">
+                    {clipboard.mode === 'cut' ? '剪切' : '复制'}
+                  </Badge>
+                  <span className={styles.clipboardName} title={clipboard.node.path}>
+                    {clipboard.node.name}
+                  </span>
+                </div>
+                <Tooltip content="清空剪贴板">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    iconOnly
+                    aria-label="清空剪贴板"
+                    onClick={() => setClipboard(null)}
+                  >
+                    <X size={13} strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                </Tooltip>
+              </div>
+            )}
 
-        <Item
-          hidden={hiddenForDriveOrBlank}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node) openRenameForNode(node);
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <PencilLine className="fs-context-menu-icon" />
-            重命名
-          </div>
-        </Item>
+            <div
+              className={styles.treeScroll}
+              onDragOver={onPanelDragOver}
+              onDrop={onPanelDrop}
+            >
+              {loadingDrives ? (
+                <div className={styles.treeSkeletonWrap}>
+                  <Skeleton label="正在加载磁盘" lines={6} />
+                </div>
+              ) : filteredTree.length === 0 ? (
+                <div className={styles.treeStatus}>
+                  {searchQuery.trim() ? '没有匹配的文件或目录' : '暂无可用盘符'}
+                </div>
+              ) : (
+                <div className={styles.treeList} role="tree" aria-label="文件目录">
+                  {renderTreeNodes(filteredTree, 0)}
+                </div>
+              )}
+            </div>
 
-        <Item
-          hidden={hiddenForDriveOrBlank}
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (node) void handleDelete(node);
-          }}
-        >
-          <div className="fs-context-menu-row fs-context-menu-danger">
-            <Trash2 className="fs-context-menu-icon" />
-            删除
-          </div>
-        </Item>
+            <div className={styles.dropHint}>
+              拖入本地文件可直接上传到对应目录（右键查看更多操作）
+            </div>
 
-        <Separator />
-
-        <Item
-          onClick={({ props }: MenuArgs) => {
-            const node = props?.node as FsNode | undefined;
-            if (!node) {
-              refreshDrives();
-              return;
-            }
-            if (node.type === 'file') refreshDirectoryNode(dirname(node.path));
-            else refreshDirectoryNode(node.path);
-          }}
-        >
-          <div className="fs-context-menu-row">
-            <RefreshCw className="fs-context-menu-icon" />
-            刷新
-          </div>
-        </Item>
-      </Menu>
-
-      <Dialog open={createFolderOpen} onOpenChange={setCreateFolderOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>新建文件夹</DialogTitle>
-            <DialogDescription>
-              目标目录：{targetDirectory?.path ?? '未选择'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <Input
-              value={newFolderName}
-              onChange={(e) => setNewFolderName(e.target.value)}
-              placeholder="请输入文件夹名称"
+            <UploadQueue
+              tasks={uploadTasks}
+              onCancel={cancelTask}
+              onRetry={retryTask}
+              onClear={clearFinished}
             />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateFolderOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleCreateFolder} disabled={creatingFolder}>
-              {creatingFolder ? '创建中...' : '创建'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </aside>
+        )}
 
-      <Dialog
+        {!sidebarCollapsed && (
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="调整目录栏宽度"
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_SIDEBAR_WIDTH}
+            className={[styles.resizer, resizing ? styles.resizerActive : '']
+              .filter(Boolean)
+              .join(' ')}
+            onPointerDown={onResizerPointerDown}
+            onPointerMove={onResizerPointerMove}
+            onPointerUp={onResizerPointerUp}
+            onPointerCancel={onResizerPointerUp}
+            onKeyDown={onResizerKeyDown}
+            onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+          />
+        )}
+
+        <main className={styles.viewer}>
+          {sidebarCollapsed && (
+            <div className={styles.collapsedBar}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setSidebarCollapsed(false)}
+              >
+                <PanelLeftOpen size={15} strokeWidth={1.75} aria-hidden="true" />
+                展开目录
+              </Button>
+            </div>
+          )}
+
+          {tabs.length === 0 || !activeTab ? (
+            <div className={styles.emptyCenter}>
+              <EmptyState
+                icon={<FileText size={24} strokeWidth={1.75} />}
+                title="未打开任何文件"
+                description="从左侧目录树选择文件以查看或编辑，支持多标签并行打开与语法高亮。"
+                action={
+                  <div className={styles.emptyActions}>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!targetDirectory}
+                      onClick={() => pickFilesFor(targetDirectory)}
+                    >
+                      <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
+                      上传文件
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!targetDirectory}
+                      onClick={openCreateFile}
+                    >
+                      <FilePlus size={15} strokeWidth={1.75} aria-hidden="true" />
+                      新建文件
+                    </Button>
+                  </div>
+                }
+              />
+            </div>
+          ) : (
+            <>
+              <div className={styles.tabBar} role="tablist" aria-label="已打开的文件">
+                {tabs.map((tab) => {
+                  const Icon = iconFromFileName(tab.title, tab.extension);
+                  const isActive = tab.id === activeTab.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      className={[
+                        styles.tabItem,
+                        isActive ? styles.tabItemActive : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        className={styles.tabButton}
+                        title={tab.path}
+                        onClick={() => setActiveTabId(tab.id)}
+                      >
+                        <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                        <span className={styles.tabTitle}>{tab.title}</span>
+                        {tab.isDirty && (
+                          <span
+                            className={styles.dirtyDot}
+                            aria-label="未保存"
+                            title="未保存"
+                          />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.tabClose}
+                        aria-label={`关闭 ${tab.title}`}
+                        onClick={() => void closeTab(tab.id)}
+                      >
+                        <X size={13} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className={styles.fileHeader}>
+                <div className={styles.fileMeta}>
+                  <div className={styles.fileTitleRow}>
+                    <span className={styles.fileName}>{activeTab.title}</span>
+                    {activeTab.isDirty && (
+                      <Badge tone="warning" size="sm" dot>
+                        未保存
+                      </Badge>
+                    )}
+                    <Badge tone="neutral" size="sm">
+                      {activeTab.language}
+                    </Badge>
+                  </div>
+                  <div className={styles.filePathRow}>
+                    <span className={styles.filePath} title={activeTab.path}>
+                      {activeTab.path}
+                    </span>
+                    <CopyButton
+                      value={activeTab.path}
+                      label="复制路径"
+                      iconOnly
+                      variant="plain"
+                    />
+                    {typeof activeTab.size === 'number' && (
+                      <span className={styles.fileStats}>
+                        {formatFileSize(activeTab.size)}
+                      </span>
+                    )}
+                    {activeTab.lastWriteTime && (
+                      <span className={styles.fileStats}>
+                        {formatDateTime(activeTab.lastWriteTime)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className={styles.fileActions}>
+                  <SegmentedControl
+                    label="编辑模式"
+                    options={EDITOR_MODES}
+                    value={activeTab.mode}
+                    onValueChange={(value) => {
+                      if (value === 'view' || value === 'edit') {
+                        setTabMode(activeTab.id, value);
+                      }
+                    }}
+                  />
+
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={!activeTab.isDirty || activeTab.saving || activeTab.loadState !== 'loaded'}
+                    loading={activeTab.saving}
+                    onClick={() => void saveTab(activeTab.id)}
+                  >
+                    <Save size={14} strokeWidth={1.75} aria-hidden="true" />
+                    保存
+                  </Button>
+
+                  {activeTab.isDirty && (
+                    <Tooltip content="放弃修改">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        iconOnly
+                        aria-label="放弃修改"
+                        disabled={activeTab.saving}
+                        onClick={() => void discardTabChanges(activeTab.id)}
+                      >
+                        <Undo2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
+                  )}
+
+                  <Tooltip content="下载文件">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
+                      aria-label="下载文件"
+                      onClick={() =>
+                        void handleDownload({
+                          type: 'file',
+                          name: activeTab.title,
+                          path: activeTab.path,
+                          drive: activeTab.drive,
+                        })
+                      }
+                    >
+                      <Download size={14} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
+
+                  <Tooltip content="文件属性">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
+                      aria-label="文件属性"
+                      onClick={() =>
+                        openProperties(
+                          activeFileNode ?? {
+                            type: 'file',
+                            name: activeTab.title,
+                            path: activeTab.path,
+                            drive: activeTab.drive,
+                            extension: activeTab.extension,
+                            size: activeTab.size,
+                            lastWriteTime: activeTab.lastWriteTime,
+                          },
+                        )
+                      }
+                    >
+                      <Info size={14} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
+                </div>
+              </div>
+
+              <div className={styles.viewerContent}>
+                {activeTab.loadState === 'loading' && (
+                  <div className={styles.viewerState}>
+                    <Skeleton label="正在读取文件内容" lines={8} />
+                  </div>
+                )}
+
+                {activeTab.loadState === 'error' && (
+                  <div className={styles.viewerState}>
+                    <Alert tone="danger" title="读取文件失败">
+                      {activeTab.error ?? '未知错误'}
+                    </Alert>
+                  </div>
+                )}
+
+                {activeTab.loadState === 'loaded' &&
+                  (activeTab.mode === 'edit' ? (
+                    <div className={`${styles.editorField} ${styles.srLabelField}`}>
+                      <Textarea
+                        label={`${activeTab.title} 编辑器`}
+                        value={activeTab.draft}
+                        onChange={(e) => updateTabDraft(activeTab.id, e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                            e.preventDefault();
+                            void saveTab(activeTab.id);
+                          }
+                        }}
+                        className={styles.editorTextarea}
+                      />
+                    </div>
+                  ) : (
+                    <div className={styles.syntaxWrap}>
+                      <SyntaxHighlighter
+                        language={activeTab.language}
+                        style={syntaxStyle}
+                        showLineNumbers
+                        customStyle={{
+                          margin: 0,
+                          padding: '16px',
+                          background: 'transparent',
+                          minHeight: '100%',
+                          fontSize: 'inherit',
+                          lineHeight: 'inherit',
+                        }}
+                        codeTagProps={{
+                          style: {
+                            background: 'transparent',
+                            fontFamily: 'var(--font-mono)',
+                          },
+                        }}
+                        wrapLongLines
+                      >
+                        {activeTab.draft}
+                      </SyntaxHighlighter>
+                    </div>
+                  ))}
+              </div>
+            </>
+          )}
+        </main>
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className={styles.hiddenInput}
+        onChange={onFileInputChange}
+      />
+
+      <CreateFolderDialog
+        open={createFolderOpen}
+        targetPath={targetDirectory?.path}
+        value={newFolderName}
+        loading={creatingFolder}
+        onValueChange={setNewFolderName}
+        onOpenChange={setCreateFolderOpen}
+        onSubmit={() => void handleCreateFolder()}
+      />
+
+      <CreateFileDialog
+        open={createFileOpen}
+        targetPath={targetDirectory?.path}
+        fileName={newFileName}
+        content={newFileContent}
+        loading={creatingFile}
+        onFileNameChange={setNewFileName}
+        onContentChange={setNewFileContent}
+        onOpenChange={setCreateFileOpen}
+        onSubmit={() => void handleCreateFile()}
+      />
+
+      <RenameDialog
         open={renameOpen}
+        target={renameTarget}
+        value={renameValue}
+        loading={renaming}
+        onValueChange={setRenameValue}
         onOpenChange={(open) => {
           setRenameOpen(open);
           if (!open) {
@@ -1874,34 +2297,15 @@ const FileStoragePage: React.FC = () => {
             setRenameValue('');
           }
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>重命名</DialogTitle>
-            <DialogDescription title={renameTarget?.path}>
-              {renameTarget?.path ?? '未选择'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <Input
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              placeholder="请输入新名称"
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRenameOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleRename} disabled={renaming}>
-              {renaming ? '处理中...' : '确定'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onSubmit={() => void handleRename()}
+      />
 
-      <Dialog
+      <ZipDialog
         open={zipOpen}
+        target={zipTarget}
+        value={zipName}
+        loading={busyOp === 'zip'}
+        onValueChange={setZipName}
         onOpenChange={(open) => {
           setZipOpen(open);
           if (!open) {
@@ -1909,69 +2313,57 @@ const FileStoragePage: React.FC = () => {
             setZipName('');
           }
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>打包为 ZIP</DialogTitle>
-            <DialogDescription title={zipTarget?.path}>
-              {/* 后端把 zip 写在源路径的同级目录 */}
-              源：{zipTarget?.path ?? '未选择'}
-              <br />
-              输出到：{zipTarget ? dirname(zipTarget.path) : '-'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <Input
-              value={zipName}
-              onChange={(e) => setZipName(e.target.value)}
-              placeholder="请输入 ZIP 文件名"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateZip();
-              }}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setZipOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleCreateZip} disabled={busyOp !== null}>
-              {busyOp === 'zip' ? '打包中...' : '开始打包'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onSubmit={() => void handleCreateZip()}
+      />
 
-      <Dialog open={createFileOpen} onOpenChange={setCreateFileOpen}>
-        <DialogContent className="sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>新建文件</DialogTitle>
-            <DialogDescription>
-              目标目录：{targetDirectory?.path ?? '未选择'}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <Input
-              value={newFileName}
-              onChange={(e) => setNewFileName(e.target.value)}
-              placeholder="请输入文件名，例如: hello.txt"
-            />
-            <Textarea
-              value={newFileContent}
-              onChange={(e) => setNewFileContent(e.target.value)}
-              placeholder="可选：初始化文件内容"
-              className="min-h-28"
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateFileOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handleCreateFile} disabled={creatingFile}>
-              {creatingFile ? '创建中...' : '创建'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <PropertyDrawer
+        open={propertyOpen}
+        node={propertyTarget}
+        onOpenChange={setPropertyOpen}
+      />
+
+      <ConfirmDialog state={confirmState} onResolve={resolveConfirm} />
+
+      {ctxMenu &&
+        createPortal(
+          <div
+            ref={ctxMenuRef}
+            role="menu"
+            aria-label={`${ctxMenu.node.name} 操作菜单`}
+            tabIndex={-1}
+            className={contextMenuStyles.menu}
+            style={{ left: ctxMenu.left, top: ctxMenu.top }}
+            onKeyDown={onCtxMenuKeyDown}
+          >
+            {ctxMenuItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                disabled={item.disabled}
+                className={[
+                  contextMenuStyles.item,
+                  styles.ctxMenuItem,
+                  item.destructive ? contextMenuStyles.destructive : '',
+                  item.destructive ? styles.ctxMenuItemDanger : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                onClick={() => {
+                  item.onSelect?.();
+                  closeContextMenu(true);
+                }}
+              >
+                <span className={contextMenuStyles.icon} aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className={contextMenuStyles.label}>{item.label}</span>
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

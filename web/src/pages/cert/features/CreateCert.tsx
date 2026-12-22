@@ -1,162 +1,163 @@
-import { Highlight, HighlightItem } from "@/components/animate-ui/primitives/effects/highlight";
-import { Button } from "@/components/animate-ui/components/ui/button";
-import { Input } from "@/components/animate-ui/components/ui/input";
-import { Label } from "@/components/animate-ui/components/ui/label";
-import {
-    Dialog,
-    DialogContent,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-} from "@/components/animate-ui/components/ui/dialog";
-import { cn } from "@/lib/utils";
+import { useEffect, useState, type FormEvent } from "react";
+import { Alert } from "@/components/arc/alert/alert";
+import { Button } from "@/components/arc/button/button";
+import { Dialog, DialogContent } from "@/components/arc/dialog/dialog";
+import { Input } from "@/components/arc/input/input";
+import { Switch } from "@/components/arc/switch/switch";
 import { CreateCert } from "@/services/CertService";
+import pageStyles from "@/styles/page.module.css";
 import { message } from "@/utils/toast";
-import { useEffect, useState } from "react";
+import { isWildcardDomain } from "../types";
+import styles from "../cert.module.css";
 
-interface CreateCertProps {
-    visible: boolean;
+interface CreateCertDialogProps {
+    open: boolean;
     onClose: () => void;
-    onOk: () => void;
+    onCreated: () => void;
 }
 
-const DEFAULT_VALUE = {
-    domain: '',
-    autoRenew: true,
-    email: '',
-};
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export default function CreateCertPage({
-    visible,
+export default function CreateCertDialog({
+    open,
     onClose,
-    onOk
-}: CreateCertProps) {
-    const [value, setValue] = useState(DEFAULT_VALUE);
+    onCreated,
+}: CreateCertDialogProps) {
+    const [domain, setDomain] = useState("");
+    const [email, setEmail] = useState("");
+    const [autoRenew, setAutoRenew] = useState(true);
+    const [error, setError] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
 
     useEffect(() => {
-        if (visible) {
-            setValue(DEFAULT_VALUE);
+        if (open) {
+            setDomain("");
+            setEmail("");
+            setAutoRenew(true);
+            setError(null);
             setSubmitting(false);
         }
-    }, [visible]);
+    }, [open]);
 
-    async function handleOk() {
+    const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
         if (submitting) return;
-        // 判断是否输入了域名
-        if (!value.domain) {
-            message.error('请输入域名');
+
+        const trimmedDomain = domain.trim();
+        const trimmedEmail = email.trim();
+
+        if (!trimmedDomain) {
+            setError("请输入域名（如 example.com 或 *.example.com）。");
             return;
         }
-        // 判断是否输入了邮箱
-        if (!value.email) {
-            message.error('请输入邮箱');
+        if (!trimmedEmail) {
+            setError("请输入通知邮箱地址。");
+            return;
+        }
+        if (!EMAIL_RE.test(trimmedEmail)) {
+            setError("邮箱格式不正确，请检查后重试。");
             return;
         }
 
-        // 判断邮箱格式是否正确
-        if (!/^\w+([-+.]\w+)*@\w+([-.]\w+)*\.\w+([-.]\w+)*$/.test(value.email)) {
-            message.error('邮箱格式不正确');
-            return;
-        }
-
+        setError(null);
+        setSubmitting(true);
         try {
-            setSubmitting(true);
-            await CreateCert(value);
-            message.success('新增成功');
-            onOk();
-        } catch {
-            message.error('新增失败');
+            const res = await CreateCert({
+                domain: trimmedDomain,
+                email: trimmedEmail,
+                autoRenew,
+            });
+            if (res && res.success === false) {
+                setError(res.message || "创建证书失败，请稍后重试。");
+                return;
+            }
+            message.success("已创建证书配置");
+            onCreated();
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : "创建证书失败，请稍后重试。";
+            setError(msg);
         } finally {
             setSubmitting(false);
         }
-    }
+    };
+
+    const isWildcard = isWildcardDomain(domain);
 
     return (
-        <Dialog open={visible} onOpenChange={(open) => !open && onClose()}>
-            <DialogContent className="max-w-md">
-                <DialogHeader>
-                    <DialogTitle className="text-lg font-semibold">新增证书</DialogTitle>
-                </DialogHeader>
-                <div className="space-y-4 py-4">
-                    <div className="space-y-2">
-                        <Label className="text-sm font-medium">证书域名</Label>
-                        <Input
-                            value={value.domain}
-                            onChange={(e) =>
-                                setValue({ ...value, domain: e.target.value })
-                            }
-                            placeholder="请输入域名，如 example.com 或 *.example.com"
-                            className="w-full"
+        <Dialog open={open} onOpenChange={(next) => !next && !submitting && onClose()}>
+            <DialogContent
+                title="申请证书"
+                description="添加域名与通知邮箱配置，保存后可在列表中发起 HTTP-01 或 DNS-01 签发。"
+                className={styles.dialogMedium}
+            >
+                <form className={styles.dialogBody} onSubmit={handleSubmit} noValidate>
+                    {error ? (
+                        <Alert tone="danger" title="无法提交">
+                            {error}
+                        </Alert>
+                    ) : null}
+
+                    <Input
+                        label="证书域名"
+                        placeholder="example.com 或 *.example.com"
+                        value={domain}
+                        onChange={(e) => {
+                            setDomain(e.target.value);
+                            if (error) setError(null);
+                        }}
+                        description="泛域名（*.example.com）仅支持通过 DNS-01 验证签发。"
+                        autoFocus
+                        required
+                    />
+
+                    {isWildcard ? (
+                        <Alert tone="info" title="泛域名证书提示">
+                            泛域名证书需通过手动 DNS-01 添加 TXT 记录完成验证，不支持 HTTP-01 自动续期。
+                        </Alert>
+                    ) : null}
+
+                    <Input
+                        label="通知邮箱"
+                        type="email"
+                        placeholder="ops@example.com"
+                        value={email}
+                        onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (error) setError(null);
+                        }}
+                        description="用于 ACME 账户注册及证书到期通知。"
+                        required
+                    />
+
+                    <div className={styles.switchCard}>
+                        <div className={styles.switchMeta}>
+                            <span className={styles.switchTitle}>自动续期</span>
+                            <p className={styles.switchHint}>
+                                开启后系统将在证书临期时自动尝试续签（仅适用于 HTTP-01 证书）。
+                            </p>
+                        </div>
+                        <Switch
+                            checked={autoRenew}
+                            onCheckedChange={setAutoRenew}
+                            aria-label="自动续期"
                         />
-                        <p className="text-xs text-muted-foreground">
-                            支持泛域名（如 *.example.com），泛域名需在列表中通过「DNS 验证」方式申请。
-                        </p>
                     </div>
-                    <div className="space-y-2">
-                        <Label className="text-sm font-medium">邮箱</Label>
-                        <Input
-                            value={value.email}
-                            onChange={(e) =>
-                                setValue({ ...value, email: e.target.value })
-                            }
-                            placeholder="请输入邮箱地址"
-                            className="w-full"
-                        />
-                    </div>
-                    <div className="space-y-2">
-                        <div className="text-sm font-medium text-foreground">续期策略</div>
-                        <Highlight
-                            controlledItems
-                            value={value.autoRenew ? "auto" : "manual"}
-                            onValueChange={(v) =>
-                                setValue({ ...value, autoRenew: v === "auto" })
-                            }
-                            className="inset-0 bg-background shadow-sm rounded-md pointer-events-none"
+
+                    <div className={pageStyles.dialogFooter}>
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={onClose}
+                            disabled={submitting}
                         >
-                            <div className="inline-flex h-9 w-full items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground">
-                                <HighlightItem value="auto" className="flex-1">
-                                    <button
-                                        type="button"
-                                        className={cn(
-                                            "w-full rounded-md px-3 py-1 text-sm font-medium transition-colors",
-                                            value.autoRenew
-                                                ? "text-foreground"
-                                                : "hover:text-foreground"
-                                        )}
-                                    >
-                                        自动续期
-                                    </button>
-                                </HighlightItem>
-                                <HighlightItem value="manual" className="flex-1">
-                                    <button
-                                        type="button"
-                                        className={cn(
-                                            "w-full rounded-md px-3 py-1 text-sm font-medium transition-colors",
-                                            !value.autoRenew
-                                                ? "text-foreground"
-                                                : "hover:text-foreground"
-                                        )}
-                                    >
-                                        手动管理
-                                    </button>
-                                </HighlightItem>
-                            </div>
-                        </Highlight>
-                        <p className="text-xs text-muted-foreground">
-                            选择“自动续期”后，系统会在证书临期时自动尝试续签。
-                        </p>
+                            取消
+                        </Button>
+                        <Button type="submit" variant="primary" loading={submitting}>
+                            创建配置
+                        </Button>
                     </div>
-                </div>
-                <DialogFooter className="gap-2">
-                    <Button variant="outline" onClick={onClose} className="flex-1">
-                        取消
-                    </Button>
-                    <Button onClick={handleOk} className="flex-1" disabled={submitting}>
-                        {submitting ? '提交中...' : '确定'}
-                    </Button>
-                </DialogFooter>
+                </form>
             </DialogContent>
         </Dialog>
-    )
+    );
 }

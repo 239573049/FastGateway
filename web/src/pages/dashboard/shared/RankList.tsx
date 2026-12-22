@@ -1,67 +1,79 @@
-import { ProgressBar, Stagger, StaggerItem, SwapFade } from "@/components/motion";
-import { Skeleton } from "@/components/ui/skeleton";
-import { formatCount } from "../types";
+import type { CSSProperties } from "react";
+import { Filter } from "lucide-react";
+import { formatCount, type RankingItem } from "../types";
+import styles from "./RankList.module.css";
 
-/**
- * Top-N 横条排行（条宽相对第一名）。
- */
+interface RankListProps {
+  items: RankingItem[];
+  loading?: boolean;
+  maxRows?: number;
+  emptyText?: string;
+  barColor?: string;
+  /** Optional callback to filter the dashboard by the row's host value. */
+  onFilterHost?: (host: string) => void;
+}
+
 export function RankList({
   items,
-  loading,
-  emptyText = "暂无数据",
-  color = "#2a78d6",
-  maxRows,
-}: {
-  items: Array<{ key: string; count: number }>;
-  loading?: boolean;
-  emptyText?: string;
-  color?: string;
-  maxRows?: number;
-}) {
-  const rows = maxRows ? items.slice(0, maxRows) : items;
-  const max = Math.max(...rows.map((x) => x.count), 1);
+  loading = false,
+  maxRows = 5,
+  emptyText = "暂无排行数据",
+  barColor = "var(--accent)",
+  onFilterHost,
+}: RankListProps) {
+  if (loading) {
+    return (
+      <div className={styles.list} aria-busy="true">
+        {Array.from({ length: Math.min(maxRows, 5) }).map((_, index) => (
+          <div key={index} className={styles.skeletonRow} />
+        ))}
+      </div>
+    );
+  }
 
-  const skeleton = (
-    <div className="space-y-3 py-1">
-      {Array.from({ length: 5 }).map((_, i) => (
-        <div key={i} className="space-y-1.5">
-          <Skeleton className="h-3.5 w-3/4" />
-          <Skeleton className="h-1.5 w-full" />
-        </div>
-      ))}
-    </div>
-  );
+  const visible = items.slice(0, maxRows);
+  if (visible.length === 0) {
+    return <p className={styles.empty}>{emptyText}</p>;
+  }
+
+  const maxCount = visible.reduce((max, item) => Math.max(max, item.count), 1);
 
   return (
-    // relative：SwapFade 的 popLayout 需要定位祖先
-    <div className="relative">
-      <SwapFade loading={!!loading} skeleton={skeleton}>
-        {rows.length === 0 ? (
-          <div className="py-8 text-center text-xs text-muted-foreground">{emptyText}</div>
-        ) : (
-          <Stagger className="space-y-2.5">
-            {rows.map((item, i) => (
-              <StaggerItem key={item.key} className="group">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="min-w-0 truncate text-xs text-foreground/90" title={item.key}>
-                    {item.key}
-                  </span>
-                  <span className="shrink-0 text-xs font-semibold tabular-nums text-foreground">
-                    {formatCount(item.count)}
-                  </span>
-                </div>
-                <ProgressBar
-                  ratio={item.count / max}
-                  color={color}
-                  heightClass="h-1.5"
-                  index={i}
-                  className="mt-1"
-                />
-              </StaggerItem>
-            ))}
-          </Stagger>
-        )}
-      </SwapFade>
-    </div>
+    <ol className={styles.list}>
+      {visible.map((item, index) => {
+        const ratio = Math.min(100, Math.max(2, (item.count / maxCount) * 100));
+        return (
+          <li key={`${item.key}-${index}`} className={styles.row}>
+            <div className={styles.top}>
+              <span className={styles.rank}>{index + 1}</span>
+              <span className={styles.key} title={item.key}>
+                {item.key || "-"}
+              </span>
+              {onFilterHost && item.key && item.key !== "-" ? (
+                <button
+                  type="button"
+                  className={styles.filterBtn}
+                  onClick={() => onFilterHost(item.key)}
+                  title={`按 ${item.key} 筛选`}
+                >
+                  <Filter size={11} aria-hidden="true" />
+                  筛选
+                </button>
+              ) : null}
+              <span className={styles.stats}>
+                <span className={styles.count}>{formatCount(item.count)}</span>
+                <span className={styles.percent}>{item.percent.toFixed(1)}%</span>
+              </span>
+            </div>
+            <div className={styles.barTrack} aria-hidden="true">
+              <div
+                className={styles.barFill}
+                style={{ width: `${ratio}%`, "--bar-color": barColor } as CSSProperties}
+              />
+            </div>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

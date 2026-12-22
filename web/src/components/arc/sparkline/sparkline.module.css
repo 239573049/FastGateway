@@ -1,0 +1,31 @@
+.figure { display: grid; min-width: 0; gap: var(--space-3); margin: 0; color: var(--foreground); }.caption { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; color: var(--text-secondary); font-size: var(--text-sm); }.label { min-width: 0; overflow: hidden; white-space: nowrap; }.caption strong { margin-left: auto; color: var(--foreground); font-size: var(--text-lg); font-weight: 500; letter-spacing: var(--tracking-body); font-variant-numeric: tabular-nums; }.caption small { flex: none; font-size: var(--text-xs); font-weight: 500; font-variant-numeric: tabular-nums; transition: color var(--duration-standard) var(--ease-standard); }
+.accent { color: var(--accent-strong); stroke: var(--accent); }.success { color: var(--success); stroke: var(--success); }.warning { color: var(--warning); stroke: var(--warning); }.danger { color: var(--danger); stroke: var(--danger); }
+/* The scrubbed date is context, not a change, so it stays neutral whatever the tone. */
+.point { color: var(--text-secondary); }
+
+/* Changing text rolls in place. Outgoing pieces are popped out of flow, so the wrapper never holds both widths; numbers stay anchored to their right edge. */
+.roll { position: relative; display: inline-flex; max-width: 100%; overflow-x: clip; white-space: pre; vertical-align: top; }
+.roll[data-end] { justify-content: flex-end; }
+.track, .slot, .glyph { position: relative; display: inline-block; white-space: pre; }
+.roll[data-whole] .track, .roll[data-whole] .slot, .roll[data-whole] .glyph { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+.sizer { position: absolute; top: 0; left: 0; visibility: hidden; white-space: pre; pointer-events: none; }
+
+/* The plot is the scrubber: hover or drag across it, or focus it and use the arrow keys. Vertical swipes still scroll the page. */
+.plot { position: relative; min-width: 0; border-radius: calc(var(--radius-control) / 2); outline: none; -webkit-tap-highlight-color: transparent; }
+.plot[data-interactive] { touch-action: pan-y; cursor: default; user-select: none; }
+.plot:focus-visible { --focus-outline-offset: 8px; }
+.chart { display: block; width: 100%; height: auto; overflow: visible; }
+.baseline { stroke: var(--border); stroke-width: 1; }
+/* The area under the line carries a faint wash of the line tone. */
+.area.area { fill: color-mix(in oklab, currentColor 9%, transparent); stroke: none; }
+.line, .trail { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.line { transition: stroke var(--duration-standard) var(--ease-standard); }
+.trail { stroke: var(--border-strong); }
+.cursor { stroke: var(--border-strong); stroke-width: 1; }
+.end { transition: stroke var(--duration-standard) var(--ease-standard); }
+@media (prefers-reduced-motion: reduce) { .line, .end, .caption small { transition: none; } }
+
+:root .caption strong { font-size: var(--v2-text-numeric); }
+:root .chart :is(.line, .end) { stroke: var(--accent); }
+:root .chart .area { color: var(--accent); }
+:root .plot { border-radius: 8px; }

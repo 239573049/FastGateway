@@ -1,251 +1,231 @@
-import { RateLimit } from "@/types";
-import { useState } from "react";
-import { message } from '@/utils/toast';
-import { CreateRateLimit } from "@/services/RateLimitService";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/arc/button/button";
+import { Drawer, DrawerContent } from "@/components/arc/drawer/drawer";
+import { Input } from "@/components/arc/input/input";
+import { NumberField } from "@/components/arc/number-field/number-field";
+import { Select } from "@/components/arc/select/select";
+import { Switch } from "@/components/arc/switch/switch";
+import { Textarea } from "@/components/arc/textarea/textarea";
+import { CreateRateLimit, UpdateRateLimit } from "@/services/RateLimitService";
+import type { RateLimit } from "@/types";
+import { message } from "@/utils/toast";
+import pageStyles from "@/styles/page.module.css";
+import styles from "@/pages/security/security.module.css";
+
+const PERIOD_OPTIONS = [
+  { value: "1s", label: "1 秒" },
+  { value: "1m", label: "1 分钟" },
+  { value: "1h", label: "1 小时" },
+  { value: "1d", label: "1 天" },
+  { value: "1w", label: "1 周" },
+  { value: "1M", label: "1 个月" },
+];
 
 interface CreateRateLimitProps {
-    visible: boolean;
-    onClose: () => void;
-    onOk: () => void;
+  visible: boolean;
+  editing?: RateLimit | null;
+  onClose: () => void;
+  onOk: () => void;
 }
 
-const CreateRateLimitPage: React.FC<CreateRateLimitProps> = ({
-    visible,
-    onClose,
-    onOk
-}: CreateRateLimitProps) => {
-    const [value, setValue] = useState<RateLimit>({
-        name: '',
-        enable: true,
-        endpoint: '',
-        period: '',
-        limit: 1,
-        endpointWhitelist: [],
-        ipWhitelist: [],
-        id: null,
-    });
+function parseLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
 
-    function save() {
-        if (!value.name) {
-            message.error('请输入名称');
-            return;
-        }
+export default function CreateRateLimitDrawer({
+  visible,
+  editing,
+  onClose,
+  onOk,
+}: CreateRateLimitProps) {
+  const [name, setName] = useState("");
+  const [enable, setEnable] = useState(true);
+  const [endpoint, setEndpoint] = useState("");
+  const [limit, setLimit] = useState(60);
+  const [period, setPeriod] = useState("1m");
+  const [endpointWhitelistText, setEndpointWhitelistText] = useState("");
+  const [ipWhitelistText, setIpWhitelistText] = useState("");
+  const [nameError, setNameError] = useState("");
+  const [endpointError, setEndpointError] = useState("");
+  const [saving, setSaving] = useState(false);
 
-        if (!value.endpoint) {
-            message.error('请输入限流的端点');
-            return;
-        }
+  useEffect(() => {
+    if (!visible) return;
+    setName(editing?.name ?? "");
+    setEnable(editing?.enable ?? true);
+    setEndpoint(editing?.endpoint ?? "");
+    setLimit(editing?.limit && editing.limit >= 1 ? editing.limit : 60);
+    setPeriod(editing?.period || "1m");
+    setEndpointWhitelistText((editing?.endpointWhitelist ?? []).join("\n"));
+    setIpWhitelistText((editing?.ipWhitelist ?? []).join("\n"));
+    setNameError("");
+    setEndpointError("");
+  }, [visible, editing]);
 
-        if (!value.limit) {
-            message.error('请输入限流值');
-            return;
-        }
+  const periodOptions = useMemo(() => {
+    const existing = editing?.period;
+    if (!existing || PERIOD_OPTIONS.some((opt) => opt.value === existing)) {
+      return PERIOD_OPTIONS;
+    }
+    return [{ value: existing, label: existing }, ...PERIOD_OPTIONS];
+  }, [editing?.period]);
 
-        if (!value.period) {
-            message.error('请输入限流周期');
-            return;
-        }
+  async function handleSave() {
+    const trimmedName = name.trim();
+    const trimmedEndpoint = endpoint.trim();
+    let hasError = false;
 
-        if(value.limit < 1) {
-            message.error('限流值必须大于0');
-            return;
-        }
-
-        CreateRateLimit(value)
-            .then(() => {
-                message.success('新增成功');
-                onOk();
-            }).catch(() => {
-                message.error('新增失败');
-            });
+    if (!trimmedName) {
+      setNameError("请输入策略名称");
+      hasError = true;
+    } else {
+      setNameError("");
     }
 
-    const periodOptions = [
-        { value: '1s', label: '1秒' },
-        { value: '1m', label: '1分钟' },
-        { value: '1h', label: '1小时' },
-        { value: '1d', label: '1天' },
-        { value: '1w', label: '1周' },
-        { value: '1M', label: '1个月' },
-    ];
+    if (!trimmedEndpoint) {
+      setEndpointError("请输入限流端点");
+      hasError = true;
+    } else {
+      setEndpointError("");
+    }
 
-    return (
-        <Dialog open={visible} onOpenChange={(open) => !open && onClose()}>
-            <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto p-0">
-                <div className="bg-gradient-to-r from-blue-600 to-purple-600 p-6 text-white">
-                    <DialogHeader className="p-0">
-                        <DialogTitle className="text-2xl font-bold">创建限流策略</DialogTitle>
-                        <p className="text-blue-100 mt-2">设置请求限制规则以保护服务稳定性</p>
-                    </DialogHeader>
-                </div>
-                
-                <div className="p-6 space-y-6">
-                    {/* Basic Settings */}
-                    <div className="space-y-4">
-                        <h3 className="text-lg font-semibold flex items-center gap-2">
-                            <div className="w-2 h-2 bg-blue-500 rounded-full" />
-                            基本设置
-                        </h3>
-                        
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                                <Label htmlFor="name" className="text-sm font-medium flex items-center gap-1">
-                                    名称
-                                    <span className="text-red-500">*</span>
-                                </Label>
-                                <Input 
-                                    id="name"
-                                    value={value.name} 
-                                    onChange={(e) => setValue({ ...value, name: e.target.value })} 
-                                    placeholder="例如: API限流策略"
-                                    className="w-full"
-                                />
-                            </div>
-                            
-                            <div className="flex items-center space-x-3 pt-6">
-                                <Switch
-                                    id="enable"
-                                    checked={value.enable} 
-                                    onCheckedChange={(checked) => setValue({ ...value, enable: checked })} 
-                                />
-                                <Label htmlFor="enable" className="cursor-pointer font-medium">
-                                    启用限流策略
-                                </Label>
-                            </div>
-                        </div>
-                    </div>
+    if (hasError) return;
 
-                    {/* Rate Limit Settings */}
-                    <div className="space-y-4">
-                        <h3 className="text-lg font-semibold flex items-center gap-2">
-                            <div className="w-2 h-2 bg-green-500 rounded-full" />
-                            限流规则
-                        </h3>
-                        
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            <div className="space-y-2">
-                                <Label htmlFor="endpoint" className="text-sm font-medium flex items-center gap-1">
-                                    限流端点
-                                    <span className="text-red-500">*</span>
-                                </Label>
-                                <Input 
-                                    id="endpoint"
-                                    value={value.endpoint} 
-                                    onChange={(e) => setValue({ ...value, endpoint: e.target.value })} 
-                                    placeholder="如: /api"
-                                />
-                            </div>
-                            
-                            <div className="space-y-2">
-                                <Label htmlFor="limit" className="text-sm font-medium flex items-center gap-1">
-                                    限流值
-                                    <span className="text-red-500">*</span>
-                                </Label>
-                                <Input 
-                                    id="limit"
-                                    type="number"
-                                    value={value.limit} 
-                                    onChange={(e) => setValue({ ...value, limit: parseInt(e.target.value) || 1 })} 
-                                    placeholder="请求数量"
-                                    min="1"
-                                />
-                            </div>
-                            
-                            <div className="space-y-2">
-                                <Label htmlFor="period" className="text-sm font-medium flex items-center gap-1">
-                                    限流周期
-                                    <span className="text-red-500">*</span>
-                                </Label>
-                                <Select
-                                    value={value.period}
-                                    onValueChange={(newPeriod) => setValue(prev => ({ ...prev, period: newPeriod }))}
-                                >
-                                    <SelectTrigger>
-                                        <SelectValue placeholder="选择周期" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {periodOptions.map(option => (
-                                            <SelectItem key={option.value} value={option.value}>
-                                                {option.label}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                            </div>
-                        </div>
-                    </div>
+    if (!Number.isFinite(limit) || limit < 1) {
+      message.error("限流阈值必须大于或等于 1");
+      return;
+    }
 
-                    {/* Whitelist Settings */}
-                    <div className="space-y-4">
-                        <h3 className="text-lg font-semibold flex items-center gap-2">
-                            <div className="w-2 h-2 bg-orange-500 rounded-full" />
-                            白名单设置
-                        </h3>
-                        
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                                <Label htmlFor="endpointWhitelist" className="text-sm font-medium">
-                                    端点白名单
-                                </Label>
-                                <Textarea 
-                                    id="endpointWhitelist"
-                                    value={value.endpointWhitelist.join('\n')} 
-                                    onChange={(e) => {
-                                        const values = e.target.value.split('\n').filter(v => v.trim());
-                                        setValue({ ...value, endpointWhitelist: values })
-                                    }}
-                                    placeholder="每行输入一个端点路径
-例如:
-/api/health
-/static/*"
-                                    rows={4}
-                                    className="font-mono text-sm"
-                                />
-                            </div>
-                            
-                            <div className="space-y-2">
-                                <Label htmlFor="ipWhitelist" className="text-sm font-medium">
-                                    IP白名单
-                                </Label>
-                                <Textarea 
-                                    id="ipWhitelist"
-                                    value={value.ipWhitelist.join('\n')} 
-                                    onChange={(e) => {
-                                        const values = e.target.value.split('\n').filter(v => v.trim());
-                                        setValue({ ...value, ipWhitelist: values })
-                                    }}
-                                    placeholder="每行输入一个IP地址
-例如:
-192.168.1.0/24
-10.0.0.1"
-                                    rows={4}
-                                    className="font-mono text-sm"
-                                />
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                
-                <div className="border-t bg-muted/50 px-6 py-4">
-                    <DialogFooter className="p-0 gap-3">
-                        <Button variant="outline" onClick={onClose} className="w-full sm:w-auto">
-                            取消
-                        </Button>
-                        <Button onClick={save} className="w-full sm:w-auto">
-                            保存限流策略
-                        </Button>
-                    </DialogFooter>
-                </div>
-            </DialogContent>
-        </Dialog>
-    );
+    if (!period) {
+      message.error("请选择限流周期");
+      return;
+    }
+
+    const payload: RateLimit = {
+      id: editing?.id ?? null,
+      name: trimmedName,
+      enable,
+      endpoint: trimmedEndpoint,
+      limit: Math.floor(limit),
+      period,
+      endpointWhitelist: parseLines(endpointWhitelistText),
+      ipWhitelist: parseLines(ipWhitelistText),
+    };
+
+    const actionText = editing?.id ? "更新" : "新增";
+    setSaving(true);
+    try {
+      const res = (editing?.id
+        ? await UpdateRateLimit(editing.id, payload)
+        : await CreateRateLimit(payload)) as { success?: boolean; message?: string } | undefined;
+      if (res?.success === false) {
+        message.error(res.message || `${actionText}失败`);
+        return;
+      }
+      message.success(`${actionText}成功`);
+      onOk();
+    } catch (error) {
+      message.error(error instanceof Error && error.message ? error.message : `${actionText}失败`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Drawer open={visible} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DrawerContent
+        title={editing?.id ? "编辑限流策略" : "新增限流策略"}
+        description="按端点与时间窗口限制请求频率，保护上游服务稳定性。"
+        side="right"
+      >
+        <div className={pageStyles.formStack}>
+          <Input
+            label="策略名称"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (nameError) setNameError("");
+            }}
+            placeholder="例如：API 通用限流"
+            error={nameError || undefined}
+            required
+          />
+
+          <div className={styles.switchRow}>
+            <div className={styles.switchText}>
+              <span className={styles.switchLabel}>启用策略</span>
+              <p className={styles.switchHint}>保存后需重载或重建网关使规则生效。</p>
+            </div>
+            <Switch
+              checked={enable}
+              onCheckedChange={setEnable}
+              aria-label="启用策略"
+            />
+          </div>
+
+          <Input
+            label="限流端点"
+            value={endpoint}
+            onChange={(e) => {
+              setEndpoint(e.target.value);
+              if (endpointError) setEndpointError("");
+            }}
+            placeholder="例如：/api 或 GET:/api/*"
+            description="支持 *（全部）、前缀路径如 /api，或带方法规则如 GET:/api/*"
+            error={endpointError || undefined}
+            required
+          />
+
+          <div className={pageStyles.formRow2}>
+            <NumberField
+              label="限流阈值"
+              value={limit}
+              onValueChange={setLimit}
+              min={1}
+              step={1}
+              suffix=" 次"
+              description="单个周期内允许的最大请求数"
+            />
+            <Select
+              label="限流周期"
+              value={period}
+              onValueChange={setPeriod}
+              options={periodOptions}
+              placeholder="选择周期"
+            />
+          </div>
+
+          <Textarea
+            label="端点白名单"
+            value={endpointWhitelistText}
+            onChange={(e) => setEndpointWhitelistText(e.target.value)}
+            placeholder={"每行一个端点路径\n/api/health\n/static/*"}
+            rows={4}
+            description="匹配的端点跳过此限流策略。"
+          />
+
+          <Textarea
+            label="IP 白名单"
+            value={ipWhitelistText}
+            onChange={(e) => setIpWhitelistText(e.target.value)}
+            placeholder={"每行一个 IP 或网段\n192.168.1.0/24\n10.0.0.1"}
+            rows={4}
+            description="匹配的来源 IP 跳过此限流策略。"
+          />
+
+          <div className={pageStyles.dialogFooter}>
+            <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>
+              取消
+            </Button>
+            <Button type="button" variant="primary" onClick={handleSave} loading={saving}>
+              保存策略
+            </Button>
+          </div>
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
 }
-
-export default CreateRateLimitPage;

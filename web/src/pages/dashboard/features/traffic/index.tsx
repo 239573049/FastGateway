@@ -1,58 +1,78 @@
 import { useMemo, useState } from "react";
-import { Activity, MonitorSmartphone, PieChart, ShieldAlert } from "lucide-react";
-import { Reveal, Stagger, StaggerItem, SwapFade } from "@/components/motion";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { AreaChart } from "@/components/ui/area-chart";
-import { Skeleton } from "@/components/ui/skeleton";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { Activity, ChevronDown, ChevronUp, MonitorSmartphone, PieChart, ShieldAlert } from "lucide-react";
+import { Badge } from "@/components/arc/badge/badge";
+import { Button } from "@/components/arc/button/button";
+import { DonutChart, type DonutChartDatum } from "@/components/arc/donut-chart/donut-chart";
+import { LineChart, type LineChartDatum, type LineChartSeries } from "@/components/arc/line-chart/line-chart";
+import { motionTokensV2 } from "@/components/arc/motion-tokens";
 import {
   getStatisticsOverview,
   getStatisticsRankings,
   getStatisticsTimeseries,
   type RankingType,
 } from "@/services/StatisticsService";
+import { useDashboardControl } from "../../context";
 import { usePolling } from "../../hooks/usePolling";
-import { useIsDark } from "../../hooks/useIsDark";
 import { useDashboardStore } from "../../store";
 import {
   formatCount,
   formatMs,
   formatPercent2,
+  formatSeriesFullTime,
   formatSeriesTime,
   type RankingItem,
   type StatisticsOverview,
   type TimeseriesPoint,
 } from "../../types";
-import { StatTile } from "../../shared/StatTile";
-import { QpsSparkCard } from "../../shared/QpsSparkCard";
+import { ARC_SERIES_COLORS, statusColorOf } from "../../shared/chart-colors";
+import { KpiTile } from "../../shared/KpiTile";
+import { MetricDetail, type MetricId } from "../../shared/MetricDetail";
+import { OpsStrip, type OpsLatencySnapshot } from "../../shared/OpsStrip";
 import { RankList } from "../../shared/RankList";
 import { RankListDialog } from "../../shared/RankListDialog";
-import { DonutLegendList } from "../../shared/DonutLegendList";
-import { MetricGroup } from "../../shared/MetricGroup";
-import { MetricDetail, type MetricId } from "../../shared/MetricDetail";
-import { ExpandableCard } from "../../shared/ExpandableCard";
-import { getCategorical, statusColorOf } from "../../shared/chart-colors";
+import { StatusBanner } from "../../shared/StatusBanner";
 import { GeoCard } from "./GeoCard";
+import styles from "./traffic.module.css";
 
-const RANK_TYPES: RankingType[] = ["os", "browser", "status", "referer_host", "referer_url", "host", "path"];
+const RANK_TYPES: RankingType[] = [
+  "os",
+  "browser",
+  "status",
+  "referer_host",
+  "referer_url",
+  "host",
+  "path",
+];
 
 type Rankings = Partial<Record<RankingType, RankingItem[]>>;
 
+const RANK_CARDS: Array<{ type: RankingType; title: string; color: string }> = [
+  { type: "referer_host", title: "外部来源域名", color: "var(--series-1)" },
+  { type: "referer_url", title: "外部来源页面", color: "var(--series-2)" },
+  { type: "host", title: "受访域名", color: "var(--series-4)" },
+  { type: "path", title: "受访页面", color: "var(--series-3)" },
+];
+
+function axisStep(len: number) {
+  if (len <= 7) return 1;
+  return Math.ceil(len / 7);
+}
+
 export default function TrafficTab() {
-  const { range, host } = useDashboardStore();
-  const isDark = useIsDark();
-  const categorical = getCategorical(isDark);
+  const reduced = !!useReducedMotion();
+  const { range, host, setHost } = useDashboardStore();
+  const { paused, refreshNonce, reportUpdated } = useDashboardControl();
 
   const [overview, setOverview] = useState<StatisticsOverview | null>(null);
   const [series, setSeries] = useState<TimeseriesPoint[]>([]);
   const [rankings, setRankings] = useState<Rankings>({});
   const [loading, setLoading] = useState(true);
+  const [selectedMetric, setSelectedMetric] = useState<MetricId | null>(null);
+  const [latency, setLatency] = useState<OpsLatencySnapshot | null>(null);
+  const [expandedRanks, setExpandedRanks] = useState<Partial<Record<RankingType, boolean>>>({});
+  const [showAllStatuses, setShowAllStatuses] = useState(false);
   const [dialog, setDialog] = useState<{ type: RankingType; title: string } | null>(null);
-  const [metric, setMetric] = useState<MetricId | null>(null);
-  const [openClient, setOpenClient] = useState(false);
-  const [openStatus, setOpenStatus] = useState(false);
-  const [openRank, setOpenRank] = useState<RankingType | null>(null);
 
   usePolling(
     async (signal) => {
@@ -60,14 +80,17 @@ export default function TrafficTab() {
         getStatisticsOverview(range, host, { signal }),
         getStatisticsTimeseries(range, host, { signal }),
       ]);
+      if (signal.aborted) return;
       const overviewData = (overviewRes as { data?: StatisticsOverview })?.data;
       const seriesData = (seriesRes as { data?: TimeseriesPoint[] })?.data;
       if (overviewData) setOverview(overviewData);
       if (Array.isArray(seriesData)) setSeries(seriesData);
       setLoading(false);
+      reportUpdated(new Date());
     },
     30000,
-    [range, host]
+    [range, host, refreshNonce],
+    { enabled: !paused }
   );
 
   usePolling(
@@ -75,6 +98,7 @@ export default function TrafficTab() {
       const results = await Promise.all(
         RANK_TYPES.map((type) => getStatisticsRankings(range, type, host, 10, "all", { signal }))
       );
+      if (signal.aborted) return;
       const next: Rankings = {};
       RANK_TYPES.forEach((type, i) => {
         const data = (results[i] as { data?: { items?: RankingItem[] } })?.data;
@@ -83,357 +107,447 @@ export default function TrafficTab() {
       setRankings(next);
     },
     60000,
-    [range, host]
+    [range, host, refreshNonce],
+    { enabled: !paused }
   );
 
-  const chartData = useMemo(
+  const trafficSeriesData = useMemo<LineChartDatum[]>(() => {
+    const step = axisStep(series.length);
+    return series.map((point, index) => ({
+      key: String(point.time),
+      label: formatSeriesFullTime(point.time, range),
+      axisLabel:
+        index === 0 || index === series.length - 1 || index % step === 0
+          ? formatSeriesTime(point.time, range)
+          : undefined,
+      values: {
+        requests: point.requests,
+        pageViews: point.pageViews,
+        blocked: point.blocked,
+      },
+    }));
+  }, [series, range]);
+
+  const accessLines = useMemo<LineChartSeries[]>(
+    () => [
+      { key: "requests", label: "请求数", color: "var(--accent)", area: true },
+      { key: "pageViews", label: "PV", color: "var(--series-4)", dashed: false, area: false },
+    ],
+    []
+  );
+
+  const blockedLines = useMemo<LineChartSeries[]>(
+    () => [{ key: "blocked", label: "拦截数", color: "var(--danger)", area: true }],
+    []
+  );
+
+  const requestsPeak = useMemo(
+    () => series.reduce((acc, p) => Math.max(acc, p.requests), 0),
+    [series]
+  );
+  const blockedPeak = useMemo(
+    () => series.reduce((acc, p) => Math.max(acc, p.blocked), 0),
+    [series]
+  );
+
+  const osDonut = useMemo<DonutChartDatum[]>(
     () =>
-      series.map((p) => ({
-        time: formatSeriesTime(p.time, range),
-        requests: p.requests,
-        blocked: p.blocked,
+      (rankings.os ?? []).map((item, idx) => ({
+        key: item.key || `unknown-os-${idx}`,
+        label: item.key || "未知",
+        value: item.count,
+        color: ARC_SERIES_COLORS[idx % ARC_SERIES_COLORS.length],
       })),
-    [series, range]
+    [rankings.os]
   );
 
-  const requestsPeak = useMemo(() => series.reduce((acc, p) => Math.max(acc, p.requests), 0), [series]);
-  const blockedPeak = useMemo(() => series.reduce((acc, p) => Math.max(acc, p.blocked), 0), [series]);
-
-  const statusItems = useMemo(
-    () => (rankings.status ?? []).map((x) => ({ ...x, key: x.key })),
-    [rankings.status]
+  const browserDonut = useMemo<DonutChartDatum[]>(
+    () =>
+      (rankings.browser ?? []).map((item, idx) => ({
+        key: item.key || `unknown-browser-${idx}`,
+        label: item.key || "未知",
+        value: item.count,
+        color: ARC_SERIES_COLORS[idx % ARC_SERIES_COLORS.length],
+      })),
+    [rankings.browser]
   );
 
-  const toggleMetric = (id: MetricId) => setMetric((prev) => (prev === id ? null : id));
+  const statusItems = useMemo(() => rankings.status ?? [], [rankings.status]);
+  const statusDonut = useMemo<DonutChartDatum[]>(
+    () =>
+      statusItems.map((item) => ({
+        key: item.key,
+        label: item.key,
+        value: item.count,
+        color: statusColorOf(item.key),
+      })),
+    [statusItems]
+  );
 
-  const detailFor = (ids: MetricId[]) =>
-    metric && ids.includes(metric) ? (
-      <MetricDetail
-        id={metric}
-        overview={overview}
-        series={series}
-        rankings={rankings}
-        range={range}
-        host={host}
-      />
-    ) : null;
+  const toggleMetric = (id: MetricId) =>
+    setSelectedMetric((prev) => (prev === id ? null : id));
+
+  const toggleRankExpand = (type: RankingType) =>
+    setExpandedRanks((prev) => ({ ...prev, [type]: !prev[type] }));
 
   return (
-    <Stagger className="space-y-4">
-      {overview?.available === false && (
-        <Alert variant="destructive">
-          <AlertTitle>统计服务不可用</AlertTitle>
-          <AlertDescription>
-            {overview.unavailableReason?.trim()
-              ? overview.unavailableReason
-              : "统计数据库未能启动，仪表盘无法记录流量（网关转发不受影响）。请查看运行日志里的「统计数据库初始化失败」。"}
-          </AlertDescription>
-        </Alert>
-      )}
+    <div className={styles.root}>
+      <StatusBanner overview={overview} />
 
-      <StaggerItem className="grid gap-4 xl:grid-cols-[1fr_280px]">
-        <MetricGroup
-          title="流量"
-          columns="grid-cols-2 xl:grid-cols-4"
-          open={metric === "requests" || metric === "pv" || metric === "uv" || metric === "ip"}
-          detail={detailFor(["requests", "pv", "uv", "ip"])}
-        >
-          <StatTile
-            label="请求次数"
-            value={overview?.requests ?? 0}
-            format={formatCount}
-            loading={loading}
-            expandable
-            selected={metric === "requests"}
-            onSelect={() => toggleMetric("requests")}
-          />
-          <StatTile
-            label="访问次数（PV）"
-            value={overview?.pageViews ?? 0}
-            format={formatCount}
-            loading={loading}
-            expandable
-            selected={metric === "pv"}
-            onSelect={() => toggleMetric("pv")}
-          />
-          <StatTile
-            label="独立访客（UV）"
-            value={overview?.uniqueVisitors ?? 0}
-            format={formatCount}
-            loading={loading}
-            expandable
-            selected={metric === "uv"}
-            onSelect={() => toggleMetric("uv")}
-          />
-          <StatTile
-            label="独立 IP"
-            value={overview?.uniqueIps ?? 0}
-            format={formatCount}
-            loading={loading}
-            expandable
-            selected={metric === "ip"}
-            onSelect={() => toggleMetric("ip")}
-          />
-        </MetricGroup>
-        <QpsSparkCard />
-      </StaggerItem>
+      <OpsStrip onLatencyUpdate={setLatency} />
 
-      <StaggerItem className="grid gap-4 md:grid-cols-2">
-        <MetricGroup
-          title="健康"
-          columns="grid-cols-2"
-          open={metric === "error4xx" || metric === "error4xxRate" || metric === "error5xx" || metric === "avgMs"}
-          detail={detailFor(["error4xx", "error4xxRate", "error5xx", "avgMs"])}
-        >
-          <StatTile
-            label="4xx 错误数"
-            value={overview?.error4xx ?? 0}
-            format={formatCount}
-            tone="warning"
-            loading={loading}
-            expandable
-            selected={metric === "error4xx"}
-            onSelect={() => toggleMetric("error4xx")}
-          />
-          <StatTile
-            label="4xx 错误率"
-            value={overview?.error4xxRate ?? 0}
-            format={formatPercent2}
-            round={2}
-            tone="warning"
-            loading={loading}
-            expandable
-            selected={metric === "error4xxRate"}
-            onSelect={() => toggleMetric("error4xxRate")}
-          />
-          <StatTile
-            label="5xx 错误数"
-            value={overview?.error5xx ?? 0}
-            format={formatCount}
-            tone="danger"
-            loading={loading}
-            expandable
-            selected={metric === "error5xx"}
-            onSelect={() => toggleMetric("error5xx")}
-          />
-          <StatTile
-            label="平均耗时"
-            value={overview?.avgElapsedMs ?? 0}
-            format={formatMs}
-            loading={loading}
-            expandable
-            selected={metric === "avgMs"}
-            onSelect={() => toggleMetric("avgMs")}
-          />
-        </MetricGroup>
-
-        <MetricGroup
-          title="防护"
-          columns="grid-cols-3"
-          open={metric === "blocked" || metric === "blockRate" || metric === "attackIps"}
-          detail={detailFor(["blocked", "blockRate", "attackIps"])}
-        >
-          <StatTile
-            label="拦截次数"
-            value={overview?.blocked ?? 0}
-            format={formatCount}
-            sub={`黑名单 ${formatCount(overview?.blocked403 ?? 0)} · 限流 ${formatCount(overview?.blocked429 ?? 0)}`}
-            tone="danger"
-            loading={loading}
-            expandable
-            selected={metric === "blocked"}
-            onSelect={() => toggleMetric("blocked")}
-          />
-          <StatTile
-            label="拦截率"
-            value={overview?.blockRate ?? 0}
-            format={formatPercent2}
-            round={2}
-            loading={loading}
-            expandable
-            selected={metric === "blockRate"}
-            onSelect={() => toggleMetric("blockRate")}
-          />
-          <StatTile
-            label="攻击 IP"
-            value={overview?.attackIps ?? 0}
-            format={formatCount}
-            tone="danger"
-            loading={loading}
-            expandable
-            selected={metric === "attackIps"}
-            onSelect={() => toggleMetric("attackIps")}
-          />
-        </MetricGroup>
-      </StaggerItem>
-
-      <StaggerItem className="grid gap-4 xl:grid-cols-3">
-        <div className="space-y-4 xl:col-span-2">
-          <Reveal y={0}>
-            <GeoCard />
-          </Reveal>
+      <div className={styles.kpiGroups}>
+        <div className={styles.kpiGroup}>
+          <div className={styles.groupLabelRow}>
+            <h2 className={styles.groupLabel}>流量概览</h2>
+            <span className={styles.groupLabel}>点击任意指标查看明细</span>
+          </div>
+          <div className={styles.kpiGrid4}>
+            <KpiTile
+              label="请求次数"
+              value={formatCount(overview?.requests ?? 0)}
+              sub="HTTP 总请求"
+              tone="accent"
+              loading={loading}
+              selected={selectedMetric === "requests"}
+              onClick={() => toggleMetric("requests")}
+            />
+            <KpiTile
+              label="访问次数（PV）"
+              value={formatCount(overview?.pageViews ?? 0)}
+              sub="页面浏览累计"
+              tone="accent"
+              loading={loading}
+              selected={selectedMetric === "pv"}
+              onClick={() => toggleMetric("pv")}
+            />
+            <KpiTile
+              label="独立访客（UV）"
+              value={formatCount(overview?.uniqueVisitors ?? 0)}
+              sub="去重访客数"
+              tone="success"
+              loading={loading}
+              selected={selectedMetric === "uv"}
+              onClick={() => toggleMetric("uv")}
+            />
+            <KpiTile
+              label="独立 IP"
+              value={formatCount(overview?.uniqueIps ?? 0)}
+              sub="去重源地址"
+              tone="neutral"
+              loading={loading}
+              selected={selectedMetric === "ip"}
+              onClick={() => toggleMetric("ip")}
+            />
+          </div>
         </div>
 
-        <div className="space-y-4">
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center justify-between text-sm font-medium">
-                <span className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-blue-500" />
-                  访问情况
-                </span>
-                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-normal text-muted-foreground">
-                  峰值 {formatCount(requestsPeak)}
-                </span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="relative h-[180px] pt-0">
-              <SwapFade loading={loading} skeleton={<Skeleton className="h-full w-full" />} className="h-full">
-                <AreaChart
-                  data={chartData}
-                  categories={["requests"]}
-                  categoryLabels={{ requests: "请求" }}
-                  colors={[isDark ? "#3987e5" : "#2a78d6"]}
-                  index="time"
-                  valueFormatter={formatCount}
-                  markPeak
-                />
-              </SwapFade>
-            </CardContent>
-          </Card>
+        <div className={styles.kpiSplitRow}>
+          <div className={styles.kpiGroup}>
+            <h2 className={styles.groupLabel}>服务健康</h2>
+            <div className={styles.kpiGrid4}>
+              <KpiTile
+                label="4xx 错误数"
+                value={formatCount(overview?.error4xx ?? 0)}
+                tone="warning"
+                loading={loading}
+                selected={selectedMetric === "error4xx"}
+                onClick={() => toggleMetric("error4xx")}
+              />
+              <KpiTile
+                label="4xx 错误率"
+                value={formatPercent2(overview?.error4xxRate ?? 0)}
+                tone="warning"
+                loading={loading}
+                selected={selectedMetric === "error4xxRate"}
+                onClick={() => toggleMetric("error4xxRate")}
+              />
+              <KpiTile
+                label="5xx 错误数"
+                value={formatCount(overview?.error5xx ?? 0)}
+                tone="danger"
+                loading={loading}
+                selected={selectedMetric === "error5xx"}
+                onClick={() => toggleMetric("error5xx")}
+              />
+              <KpiTile
+                label="平均耗时"
+                value={formatMs(overview?.avgElapsedMs ?? 0)}
+                tone="neutral"
+                loading={loading}
+                selected={selectedMetric === "avgMs"}
+                onClick={() => toggleMetric("avgMs")}
+              />
+            </div>
+          </div>
 
-          <Card className="border-border/60 bg-card/80 shadow-sm">
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center justify-between text-sm font-medium">
-                <span className="flex items-center gap-2">
-                  <ShieldAlert className="h-4 w-4 text-orange-500" />
-                  拦截情况
-                </span>
-                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-normal text-muted-foreground">
-                  峰值 {formatCount(blockedPeak)}
-                </span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="relative h-[180px] pt-0">
-              <SwapFade loading={loading} skeleton={<Skeleton className="h-full w-full" />} className="h-full">
-                <AreaChart
-                  data={chartData}
-                  categories={["blocked"]}
-                  categoryLabels={{ blocked: "拦截" }}
-                  colors={[isDark ? "#d95926" : "#eb6834"]}
-                  index="time"
-                  valueFormatter={formatCount}
-                  markPeak
-                />
-              </SwapFade>
-            </CardContent>
-          </Card>
+          <div className={styles.kpiGroup}>
+            <h2 className={styles.groupLabel}>安全防护</h2>
+            <div className={styles.kpiGrid3}>
+              <KpiTile
+                label="拦截次数"
+                value={formatCount(overview?.blocked ?? 0)}
+                sub={`403 策略 ${formatCount(overview?.blocked403 ?? 0)} · 限流 ${formatCount(overview?.blocked429 ?? 0)}`}
+                tone="danger"
+                loading={loading}
+                selected={selectedMetric === "blocked"}
+                onClick={() => toggleMetric("blocked")}
+              />
+              <KpiTile
+                label="拦截率"
+                value={formatPercent2(overview?.blockRate ?? 0)}
+                tone="warning"
+                loading={loading}
+                selected={selectedMetric === "blockRate"}
+                onClick={() => toggleMetric("blockRate")}
+              />
+              <KpiTile
+                label="攻击 IP"
+                value={formatCount(overview?.attackIps ?? 0)}
+                tone="danger"
+                loading={loading}
+                selected={selectedMetric === "attackIps"}
+                onClick={() => toggleMetric("attackIps")}
+              />
+            </div>
+          </div>
         </div>
-      </StaggerItem>
 
-      <StaggerItem className="grid gap-4 md:grid-cols-2">
-        <ExpandableCard
-          title="客户端"
-          icon={<MonitorSmartphone className="h-4 w-4 text-emerald-600" />}
-          expanded={openClient}
-          onToggle={() => setOpenClient((v) => !v)}
-          detail={
-            <DonutLegendList
-              title="浏览器"
-              items={rankings.browser ?? []}
-              colors={categorical}
-              loading={loading}
-            />
-          }
-        >
-          <DonutLegendList title="操作系统" items={rankings.os ?? []} colors={categorical} loading={loading} />
-        </ExpandableCard>
-
-        <ExpandableCard
-          title="响应状态"
-          icon={<PieChart className="h-4 w-4 text-blue-500" />}
-          expanded={openStatus}
-          onToggle={() => setOpenStatus((v) => !v)}
-          extra={
-            statusItems.length > 4 ? (
-              <span className="text-[10px] text-muted-foreground">{statusItems.length} 种状态码</span>
-            ) : null
-          }
-          detail={
-            <DonutLegendList
-              title="其余状态码"
-              items={statusItems.slice(4)}
-              colors={statusItems.slice(4).map((x) => statusColorOf(x.key))}
-              loading={loading}
-              maxRows={8}
-            />
-          }
-        >
-          <DonutLegendList
-            title="状态码分布"
-            items={statusItems}
-            colors={statusItems.map((x) => statusColorOf(x.key))}
-            loading={loading}
-            maxRows={4}
-          />
-        </ExpandableCard>
-      </StaggerItem>
-
-      <StaggerItem className="grid gap-4 md:grid-cols-2">
-        {(
-          [
-            { type: "referer_host", title: "外部来源域名" },
-            { type: "referer_url", title: "外部来源页面" },
-            { type: "host", title: "受访域名" },
-            { type: "path", title: "受访页面" },
-          ] as Array<{ type: RankingType; title: string }>
-        ).map(({ type, title }) => (
-          <StaggerItem key={type} y={0} hoverLift className="rounded-xl">
-            <ExpandableCard
-              title={title}
-              expanded={openRank === type}
-              onToggle={() => setOpenRank((prev) => (prev === type ? null : type))}
-              extra={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-xs text-muted-foreground"
-                  onClick={() => setDialog({ type, title })}
-                >
-                  全部
-                </Button>
-              }
-              detail={
-                <RankList
-                  items={(rankings[type] ?? []).slice(5)}
-                  loading={loading}
-                  maxRows={5}
-                  emptyText="没有更多条目"
-                  color={type.startsWith("referer") ? (isDark ? "#3987e5" : "#2a78d6") : isDark ? "#d55181" : "#e87ba4"}
-                />
+        <AnimatePresence initial={false}>
+          {selectedMetric ? (
+            <motion.div
+              key={selectedMetric}
+              initial={reduced ? false : { opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={
+                reduced ? { duration: 0 } : { duration: motionTokensV2.duration.fast }
               }
             >
-              <RankList
-                items={rankings[type] ?? []}
-                loading={loading}
-                maxRows={5}
-                color={type.startsWith("referer") ? (isDark ? "#3987e5" : "#2a78d6") : isDark ? "#d55181" : "#e87ba4"}
+              <MetricDetail
+                id={selectedMetric}
+                overview={overview}
+                series={series}
+                rankings={rankings}
+                range={range}
+                host={host}
+                latency={latency}
+                onClose={() => setSelectedMetric(null)}
               />
-            </ExpandableCard>
-          </StaggerItem>
-        ))}
-      </StaggerItem>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </div>
 
-      {dialog && (
+      <GeoCard />
+
+      <div className={styles.twoCol}>
+        <section className={styles.card} aria-label="访问与 PV 趋势">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <Activity size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>访问与 PV 趋势</h2>
+            </div>
+            <Badge tone="neutral" size="sm">
+              峰值 {formatCount(requestsPeak)}
+            </Badge>
+          </div>
+          <LineChart
+            data={trafficSeriesData}
+            series={accessLines}
+            label="访问与 PV 趋势"
+            height={220}
+            loading={loading}
+            emptyLabel="当前时间范围暂无流量趋势"
+            formatValue={(v) => formatCount(v)}
+            formatTick={(v) => formatCount(v)}
+            categoryLabel="时间"
+          />
+        </section>
+
+        <section className={styles.card} aria-label="拦截趋势">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <ShieldAlert size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>拦截趋势</h2>
+            </div>
+            <Badge tone={blockedPeak > 0 ? "danger" : "neutral"} size="sm">
+              峰值 {formatCount(blockedPeak)}
+            </Badge>
+          </div>
+          <LineChart
+            data={trafficSeriesData}
+            series={blockedLines}
+            label="拦截趋势"
+            height={220}
+            loading={loading}
+            emptyLabel="当前时间范围暂无拦截趋势"
+            formatValue={(v) => formatCount(v)}
+            formatTick={(v) => formatCount(v)}
+            categoryLabel="时间"
+          />
+        </section>
+      </div>
+
+      <div className={styles.threeCol}>
+        <section className={styles.card} aria-label="操作系统分布">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <MonitorSmartphone size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>操作系统</h2>
+            </div>
+          </div>
+          <DonutChart
+            data={osDonut}
+            label="操作系统分布"
+            totalLabel="总请求"
+            size={180}
+            thickness={20}
+            maxSegments={6}
+            otherLabel="其他"
+            emptyLabel="暂无操作系统数据"
+            formatValue={(v) => formatCount(v)}
+          />
+        </section>
+
+        <section className={styles.card} aria-label="浏览器分布">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <MonitorSmartphone size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>浏览器</h2>
+            </div>
+          </div>
+          <DonutChart
+            data={browserDonut}
+            label="浏览器分布"
+            totalLabel="总请求"
+            size={180}
+            thickness={20}
+            maxSegments={6}
+            otherLabel="其他"
+            emptyLabel="暂无浏览器数据"
+            formatValue={(v) => formatCount(v)}
+          />
+        </section>
+
+        <section className={styles.card} aria-label="响应状态分布">
+          <div className={styles.cardHeader}>
+            <div className={styles.cardTitleGroup}>
+              <PieChart size={16} aria-hidden="true" />
+              <h2 className={styles.cardTitle}>响应状态</h2>
+            </div>
+            {statusItems.length > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowAllStatuses((prev) => !prev)}
+              >
+                {showAllStatuses ? "收起列表" : `全部 (${statusItems.length})`}
+              </Button>
+            ) : null}
+          </div>
+          <div className={styles.statusToggleWrap}>
+            <DonutChart
+              data={statusDonut}
+              label="响应状态码分布"
+              totalLabel="总响应"
+              size={180}
+              thickness={20}
+              maxSegments={6}
+              otherLabel="其他状态"
+              emptyLabel="暂无状态码数据"
+              formatValue={(v) => formatCount(v)}
+            />
+            {showAllStatuses && statusItems.length > 0 ? (
+              <div className={styles.statusList}>
+                {statusItems.map((item) => (
+                  <div key={item.key} className={styles.statusListItem}>
+                    <span className={styles.statusListLeft}>
+                      <span
+                        className={styles.statusDot}
+                        style={{ background: statusColorOf(item.key) }}
+                        aria-hidden="true"
+                      />
+                      {item.key}
+                    </span>
+                    <span className={styles.statusListVal}>{formatCount(item.count)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </section>
+      </div>
+
+      <div className={styles.twoCol}>
+        {RANK_CARDS.map(({ type, title, color }) => {
+          const items = rankings[type] ?? [];
+          const expanded = !!expandedRanks[type];
+          const maxRows = expanded ? 10 : 5;
+          const canExpand = items.length > 5;
+
+          return (
+            <section key={type} className={styles.card} aria-label={title}>
+              <div className={styles.cardHeader}>
+                <h2 className={styles.cardTitle}>{title}</h2>
+                <div className={styles.cardActions}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDialog({ type, title })}
+                  >
+                    全部
+                  </Button>
+                </div>
+              </div>
+
+              <RankList
+                items={items}
+                loading={loading}
+                maxRows={maxRows}
+                barColor={color}
+                onFilterHost={type === "host" ? (value) => setHost(value) : undefined}
+              />
+
+              {canExpand ? (
+                <div className={styles.rankCardFooter}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => toggleRankExpand(type)}
+                  >
+                    {expanded ? (
+                      <>
+                        收起至前 5 项
+                        <ChevronUp size={14} aria-hidden="true" />
+                      </>
+                    ) : (
+                      <>
+                        展开至前 {Math.min(10, items.length)} 项
+                        <ChevronDown size={14} aria-hidden="true" />
+                      </>
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+          );
+        })}
+      </div>
+
+      {dialog ? (
         <RankListDialog
           open
-          onOpenChange={(open) => !open && setDialog(null)}
+          onOpenChange={(open) => {
+            if (!open) setDialog(null);
+          }}
           title={dialog.title}
           type={dialog.type}
           range={range}
           host={host}
+          onSelectHost={dialog.type === "host" ? (value) => setHost(value) : undefined}
         />
-      )}
-    </Stagger>
+      ) : null}
+    </div>
   );
 }

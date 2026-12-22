@@ -1,0 +1,171 @@
+.wrapper {
+  width: 100%;
+  max-width: 320px;
+  display: grid;
+  gap: var(--space-2);
+  user-select: none;
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: calc(var(--radius-control) - 2px);
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.bgImage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pieceImage {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  filter: drop-shadow(0 1px 4px var(--scrim));
+}
+
+.overlayCenter {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  background: var(--surface-muted);
+  border: none;
+  width: 100%;
+  cursor: pointer;
+}
+
+.statusBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: var(--space-1) var(--space-2);
+  text-align: center;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: oklch(100% 0 0);
+}
+
+.statusBar[data-status="success"] {
+  background: var(--success);
+}
+
+.statusBar[data-status="failed"] {
+  background: var(--danger);
+}
+
+.refreshBtn {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  width: 28px;
+  height: 28px;
+  border-radius: calc(var(--radius-control) - 6px);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.refreshBtn:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.refreshBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.track {
+  position: relative;
+  height: var(--control-height-lg);
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.trackFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--accent-subtle);
+}
+
+.trackFill[data-status="success"] {
+  background: color-mix(in oklab, var(--success) 18%, transparent);
+}
+
+.trackFill[data-status="failed"] {
+  background: color-mix(in oklab, var(--danger) 18%, transparent);
+}
+
+.trackHint {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  border: none;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: var(--accent);
+  color: var(--accent-foreground);
+  cursor: grab;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.thumb:active {
+  cursor: grabbing;
+}
+
+.thumb:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.thumb[data-status="success"] {
+  background: var(--success);
+  color: oklch(100% 0 0);
+}
+
+.thumb[data-status="failed"] {
+  background: var(--danger);
+  color: oklch(100% 0 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refreshBtn,
+  .thumb {
+    transition: none;
+  }
+}

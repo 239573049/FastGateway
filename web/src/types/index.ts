@@ -106,6 +106,7 @@ export interface Server {
     enableRequestFailover: boolean;
     failoverConnectTimeoutMs: number;
     failoverBudgetMs: number;
+    failoverMaxAttempts?: number;
     maxConcurrentConnections: number | null;
     maxConcurrentUpgradedConnections: number | null;
 }
@@ -130,8 +131,32 @@ export interface DomainName {
     root: string | null;
     /** 集群模式下指定由哪个节点访问上游：空 = 本节点直连；"master" = 主网关；其他 = 从节点 Id */
     accessNodeId?: string | null;
+    /** 对端为 FastGateway 时的内置节点间加速协议（FG-Link）配置 */
+    peerAcceleration?: PeerAccelerationConfig | null;
     /** 登录风控（暴力破解、撞库防护） */
     riskProtection?: RiskProtection | null;
+}
+
+export enum PeerTransportMode {
+    Auto = 0,
+    Http3Only = 1,
+    Http2KeepAlive = 2
+}
+
+export enum PeerCompressionMode {
+    Auto = 0,
+    BrotliFastest = 1,
+    None = 2
+}
+
+export interface PeerAccelerationConfig {
+    enable: boolean;
+    secret?: string | null;
+    transport: PeerTransportMode;
+    compression: PeerCompressionMode;
+    bypassPeerMiddlewares: boolean;
+    warmConnections: number;
+    preserveOriginalHost: boolean;
 }
 
 export enum RiskBlockScope {

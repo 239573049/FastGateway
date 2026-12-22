@@ -57,3 +57,61 @@ export const setOriginSettings = (origins: string[]): Promise<SettingResponse<Or
 
 export const resetOriginSettings = (): Promise<SettingResponse<OriginSettings>> =>
   del(`${baseUrl}/cors-origins`);
+
+export interface PeerEndpointMetrics {
+  endpoint: string;
+  activeTransport: string;
+  http3RttMs?: number | null;
+  http2RttMs?: number | null;
+  totalRequests: number;
+  http3Requests: number;
+  http2Requests: number;
+  fallbacks: number;
+  compressedRequestBytesIn: number;
+  compressedRequestBytesOut: number;
+  compressedResponseBytesIn: number;
+  compressedResponseBytesOut: number;
+  lastProbeUtcMs: number;
+  healthy: boolean;
+}
+
+export interface PeerAccelerationSettings {
+  secretConfigured: boolean;
+  secret: string;
+  secretHint: string;
+  http3Supported: boolean;
+  endpoints: PeerEndpointMetrics[];
+}
+
+export interface PeerProbeResult {
+  success: boolean;
+  message?: string | null;
+  authVerified: boolean;
+  peerVersion?: string | null;
+  recommendedTransport: string;
+  http3Supported: boolean;
+  http3Available: boolean;
+  http3RttMs?: number | null;
+  http3Error?: string | null;
+  http2Available: boolean;
+  http2RttMs?: number | null;
+  http2Error?: string | null;
+}
+
+export const getPeerAccelerationSettings = (): Promise<SettingResponse<PeerAccelerationSettings>> =>
+  get(`${baseUrl}/peer-acceleration`);
+
+export const updatePeerAccelerationSettings = (payload: {
+  secret?: string;
+  regenerate?: boolean;
+}): Promise<SettingResponse<PeerAccelerationSettings>> =>
+  putJson(`${baseUrl}/peer-acceleration`, payload);
+
+export const probePeerAcceleration = (payload: {
+  target: string;
+  secret?: string | null;
+}): Promise<SettingResponse<PeerProbeResult>> =>
+  postJson(`${baseUrl}/peer-acceleration/probe`, payload);
+
+export const getPeerAccelerationMetrics = (): Promise<SettingResponse<PeerEndpointMetrics[]>> =>
+  get(`${baseUrl}/peer-acceleration/metrics`);

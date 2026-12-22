@@ -1,49 +1,76 @@
 import { useEffect, useState } from "react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import SegmentedControl from "@/components/arc/segmented-control/segmented-control";
+import { Select } from "@/components/arc/select/select";
 import { getServers } from "@/services/ServerService";
 import { getDomains } from "@/services/DomainNameService";
 import { useDashboardStore } from "@/pages/dashboard/store";
-import { RANGE_OPTIONS, type StatRange } from "@/pages/dashboard/types";
+import type { StatRange } from "@/pages/dashboard/types";
+import styles from "../security.module.css";
 
 const ALL_HOSTS = "__all__";
 
-interface FilterBarProps {
+const SEGMENT_RANGE_OPTIONS: Array<{ value: StatRange; label: string }> = [
+  { value: "1h", label: "1h" },
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+];
+
+export interface SecurityFilterBarProps {
   showHost?: boolean;
+  /** Pass controlled range/onRangeChange to avoid mutating the shared dashboard store. */
+  range?: StatRange;
+  onRangeChange?: (range: StatRange) => void;
+  /** Pass controlled host/onHostChange to keep domain filter scoped to a page. */
+  host?: string;
+  onHostChange?: (host: string | undefined) => void;
 }
 
-/**
- * 安全中心统一的时间范围 / 应用筛选条，与统计报表共用 dashboard store，
- * 让「安全总览」「拦截日志」等页面的筛选状态保持一致。
- */
-export function SecurityFilterBar({ showHost = true }: FilterBarProps) {
-  const { range, host, setRange, setHost } = useDashboardStore();
+interface ServerLike {
+  id?: string | null;
+}
+
+interface DomainGroupLike {
+  domains?: string[];
+}
+
+export function SecurityFilterBar({
+  showHost = true,
+  range: rangeProp,
+  onRangeChange,
+  host: hostProp,
+  onHostChange,
+}: SecurityFilterBarProps) {
+  const store = useDashboardStore();
   const [domains, setDomains] = useState<string[]>([]);
+
+  const range = rangeProp ?? store.range;
+  const host = onHostChange ? hostProp : store.host;
+  const setRange = onRangeChange ?? store.setRange;
+  const setHost = onHostChange ?? store.setHost;
 
   useEffect(() => {
     if (!showHost) return;
     let live = true;
     (async () => {
       try {
-        const res: any = await getServers();
+        const res = (await getServers()) as { data?: ServerLike[] } | undefined;
         const servers = Array.isArray(res?.data) ? res.data : [];
-        const results = await Promise.all(
-          servers
-            .filter((s: any) => typeof s.id === "string" && s.id)
-            .map(async (s: any) => {
-              const domainRes: any = await getDomains(s.id);
-              const items = Array.isArray(domainRes?.data) ? domainRes.data : [];
-              return items.flatMap((d: any) => (Array.isArray(d.domains) ? d.domains : []));
-            })
+        const validServers = servers.filter(
+          (s): s is { id: string } => typeof s.id === "string" && s.id.length > 0,
+        );
+        const settled = await Promise.allSettled(
+          validServers.map(async (s) => {
+            const domainRes = (await getDomains(s.id)) as { data?: DomainGroupLike[] } | undefined;
+            const items = Array.isArray(domainRes?.data) ? domainRes.data : [];
+            return items.flatMap((d) => (Array.isArray(d.domains) ? d.domains : []));
+          }),
         );
         if (!live) return;
-        const unique = [...new Set(results.flat().filter((d: string) => d && d !== "*"))] as string[];
+        const collected = settled.flatMap((result) =>
+          result.status === "fulfilled" ? result.value : [],
+        );
+        const unique = [...new Set(collected.filter((d): d is string => Boolean(d) && d !== "*"))];
         setDomains(unique.sort());
       } catch (error) {
         console.error(error);
@@ -54,54 +81,38 @@ export function SecurityFilterBar({ showHost = true }: FilterBarProps) {
     };
   }, [showHost]);
 
+  const domainOptions =
+    host && host !== ALL_HOSTS && !domains.includes(host)
+      ? [host, ...domains]
+      : domains;
+
+  const hostOptions = [
+    { value: ALL_HOSTS, label: "全部应用" },
+    ...domainOptions.map((domain) => ({ value: domain, label: domain })),
+  ];
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={styles.filterBar}>
       {showHost && (
-        <Select
-          value={host ?? ALL_HOSTS}
-          onValueChange={(value) => setHost(value === ALL_HOSTS ? undefined : value)}
-        >
-          <SelectTrigger className="h-8 w-[160px] text-xs">
-            <SelectValue placeholder="全部应用" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL_HOSTS}>全部应用</SelectItem>
-            {domains.map((domain) => (
-              <SelectItem key={domain} value={domain}>
-                {domain}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className={styles.hostSelectWrap}>
+          <Select
+            label="应用域名"
+            value={host ?? ALL_HOSTS}
+            onValueChange={(value) => setHost(value === ALL_HOSTS ? undefined : value)}
+            options={hostOptions}
+            placeholder="全部应用"
+          />
+        </div>
       )}
 
-      <ToggleGroup
-        type="single"
-        size="sm"
-        variant="outline"
-        value={range}
-        onValueChange={(value: string) => value && setRange(value as StatRange)}
-        className="hidden sm:flex"
-      >
-        {RANGE_OPTIONS.map((option) => (
-          <ToggleGroupItem key={option.value} value={option.value} className="h-8 px-3 text-xs">
-            {option.label}
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
-
-      <Select value={range} onValueChange={(value) => setRange(value as StatRange)}>
-        <SelectTrigger className="h-8 w-[120px] text-xs sm:hidden">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {RANGE_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <div className={styles.segmentedWrap}>
+        <SegmentedControl
+          label="时间范围"
+          options={SEGMENT_RANGE_OPTIONS}
+          value={range}
+          onValueChange={(value) => setRange(value as StatRange)}
+        />
+      </div>
     </div>
   );
 }

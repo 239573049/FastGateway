@@ -1,0 +1,36 @@
+.fullscreen {
+  min-height: 100vh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: var(--background);
+}
+
+.inline {
+  width: 100%;
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-2) 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-4);
+}
+
+.centerCard {
+  width: 100%;
+  max-width: 360px;
+  display: grid;
+  gap: var(--space-3);
+}

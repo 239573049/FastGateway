@@ -1,0 +1,55 @@
+.figure { display: grid; min-width: 0; margin: 0; color: var(--foreground); font-family: var(--font-body); letter-spacing: var(--tracking-body); }
+.figure > * { min-width: 0; }
+.figure[data-legend] { gap: var(--space-6); }
+.figure[data-legend] { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; }
+.figure[data-legend] .legend { flex: 1 1 240px; }
+.figure[data-legend] .ring { flex: 0 1 auto; }
+
+.ring { position: relative; max-width: 100%; aspect-ratio: 1; justify-self: center; -webkit-tap-highlight-color: transparent; }
+.svg { display: block; width: 100%; height: 100%; overflow: visible; cursor: default; }
+.svg[data-hovering] { cursor: pointer; }
+/* The track shows only before the first sweep and when there is nothing to draw, so the gaps between segments stay the page colour. */
+.track { fill: none; stroke: var(--surface-muted); transition: opacity var(--duration-considered, .48s) var(--ease-standard); opacity: 0; }
+.track[data-idle] { opacity: 1; }
+/* Shapes are written every frame from script; only colour and dimming ease here, on the compositor. */
+.segment { fill: var(--slice); shape-rendering: geometricPrecision; transition: fill var(--duration-standard) var(--ease-standard), opacity var(--duration-standard) var(--ease-standard); }
+.segment[data-dim] { opacity: .45; }
+
+/* The centre reads the active segment, or the total at rest. Old and new readouts share one grid cell, so a swap never moves or resizes anything. */
+.center { position: absolute; top: 50%; left: 50%; display: grid; width: calc(var(--inner) - 16px); transform: translate(-50%, -50%); pointer-events: none; }
+.readout { grid-area: 1 / 1; display: grid; min-width: 0; justify-items: center; gap: 2px; text-align: center; }
+.centerLabel, .centerMeta { display: block; width: 100%; min-height: calc(1em * var(--leading-body)); overflow: hidden; font-size: var(--text-xs); line-height: var(--leading-body); text-overflow: ellipsis; white-space: nowrap; }
+.centerLabel { color: var(--text-secondary); }
+.centerMeta { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.centerValue { display: block; max-width: 100%; min-height: calc(1em * var(--leading-display)); overflow: hidden; font-family: var(--font-display); font-size: var(--text-2xl); font-weight: 500; letter-spacing: var(--tracking-display); line-height: var(--leading-display); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Legend rows mirror the segments: hovering either lights both. */
+/* Rows carry their own 2px spacing so a row closing its height takes its gap with it; the list's negative margin drops the last one. */
+.legend { display: grid; margin: 0 0 -2px; padding: 0; list-style: none; }
+.item { overflow: hidden; }
+.item > .row { margin-bottom: 2px; }
+.row { display: grid; width: 100%; min-height: 40px; grid-template-columns: 10px minmax(0, 1fr) auto 3.25em; align-items: center; column-gap: 10px; padding: 6px 10px; border: 0; border-radius: 12px; background: transparent; color: var(--foreground); cursor: pointer; font: inherit; font-size: var(--text-sm); line-height: var(--leading-body); text-align: left; -webkit-tap-highlight-color: transparent; transition: background-color var(--duration-fast) var(--ease-standard), transform var(--duration-instant) var(--ease-standard); }
+.row:active { transform: scale(var(--press-scale, .985)); }
+.row[data-active], .row[data-pinned] { background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--slice); box-shadow: inset 0 0 0 1.5px var(--slice); transition: background-color var(--duration-standard) var(--ease-standard), box-shadow var(--duration-standard) var(--ease-standard); }
+/* A hidden segment keeps its row: the dot empties to a ring and the text quiets, so it can be shown again. */
+.row[data-hidden] .dot { background: transparent; }
+.row[data-hidden] .rowLabel, .row[data-hidden] .rowValue, .row[data-hidden] .rowShare { color: var(--text-muted); }
+.rowLabel, .rowValue, .rowShare { transition: color var(--duration-standard) var(--ease-standard); }
+.rowText { display: grid; min-width: 0; }
+.rowLabel, .rowMembers { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rowMembers { color: var(--text-muted); font-size: var(--text-xs); }
+.rowValue { justify-self: end; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.rowShare { justify-self: end; color: var(--foreground); font-weight: 500; font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) { .row:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); } }
+
+.srOnly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .segment, .track, .row, .dot, .rowLabel, .rowValue, .rowShare { transition: none; } }
+
+:root .figure { --series-1: var(--link-accent); }
+:root .row:is([data-active], [data-pinned]) { background: var(--accent-soft); }
+:root .row[data-pinned] .rowLabel { color: var(--link-accent); }
+:root .row { --focus-outline-offset: -2px; }
+@media (pointer: coarse), (max-width: 640px) {
+  :root .row { min-height: 44px; }
+}

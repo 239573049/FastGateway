@@ -1,18 +1,27 @@
 import { useEffect, useRef } from "react";
 
+export interface UsePollingOptions {
+  /** Whether polling is active. Defaults to true. */
+  enabled?: boolean;
+}
+
 /**
- * 周期轮询：页面不可见时暂停，恢复可见立即补一次；
- * 每轮携带 AbortSignal，组件卸载/依赖变化时中止在途请求。
+ * Periodic polling hook: pauses when the page is hidden or disabled,
+ * triggers immediately when resumed or visible, and aborts in-flight requests on teardown.
  */
 export function usePolling(
   fn: (signal: AbortSignal) => Promise<void> | void,
   intervalMs: number,
-  deps: unknown[] = []
+  deps: unknown[] = [],
+  options?: UsePollingOptions
 ) {
+  const enabled = options?.enabled ?? true;
   const fnRef = useRef(fn);
   fnRef.current = fn;
 
   useEffect(() => {
+    if (!enabled) return;
+
     let timer: ReturnType<typeof setInterval> | null = null;
     let controller: AbortController | null = null;
     let disposed = false;
@@ -22,7 +31,9 @@ export function usePolling(
       controller?.abort();
       controller = new AbortController();
       Promise.resolve(fnRef.current(controller.signal)).catch((error) => {
-        if ((error as Error)?.name !== "AbortError" && !disposed) console.error(error);
+        if ((error as Error)?.name !== "AbortError" && !disposed) {
+          console.error(error);
+        }
       });
     };
 
@@ -41,5 +52,5 @@ export function usePolling(
       document.removeEventListener("visibilitychange", handleVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intervalMs, ...deps]);
+  }, [intervalMs, enabled, ...deps]);
 }

@@ -1,0 +1,49 @@
+.group { --avatar-size: 36px; display: inline-flex; height: var(--avatar-size); align-items: center; padding-left: 6px; }
+.group.sm { --avatar-size: 28px; }
+.group.lg { --avatar-size: 48px; }
+/* Each slot is the avatar's visible width, so a slot that opens or closes moves the rest of the stack smoothly. */
+.slot { position: relative; display: inline-flex; flex: 0 0 auto; height: var(--avatar-size); align-items: center; }
+/* One wrapper per person holds the overlap. Avatars never move on hover or focus; only the ring and name answer the pointer. */
+.lift { position: relative; display: inline-flex; margin-left: -6px; border-radius: var(--radius-pill); }
+.avatar, .overflow { border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border); transition: box-shadow var(--duration-fast) var(--ease-standard); }
+.overflow { position: relative; display: inline-grid; place-items: center; overflow: hidden; border-radius: var(--radius-pill); background: var(--surface-muted); color: var(--text-secondary); font-size: var(--text-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
+.count { display: inline-block; }
+.overflow.sm { width: 28px; height: 28px; font-size: 10px; }
+.overflow.md { width: 36px; height: 36px; }
+.overflow.lg { width: 48px; height: 48px; font-size: var(--text-sm); }
+/* The name floats above the stack, outside the layout, so showing it never moves anything. */
+.tip { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 50%; padding: 4px 8px; border-radius: var(--radius-pill); background: var(--foreground); color: var(--background); font-size: var(--text-xs); font-weight: 500; line-height: var(--leading-body); white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 3px); transition: opacity var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard); }
+/* The person under the pointer comes to the front with a crisp ring and names themselves; nothing in the stack moves. */
+@media (hover: hover) and (pointer: fine) {
+  .slot:hover { z-index: 1; }
+  .slot:hover .avatar, .slot:hover .overflow { box-shadow: 0 0 0 1px var(--border-strong); }
+  .slot:hover .tip { opacity: 1; transform: translate(-50%, 0); transition-delay: 60ms; } /* motion: short hover-intent delay, not animation timing */
+}
+/* Reduced motion shows the name without its small rise. */
+@media (prefers-reduced-motion: reduce) { .tip { transform: translate(-50%, 0); transition: none; } }
+
+:root .slot :is(.avatar, .overflow) { box-shadow: 0 0 0 2px var(--surface); }
+:root .tip { max-width: min(190px, 50vw); overflow: hidden; text-overflow: ellipsis; }
+
+/* v2: one shared name bubble for the stack (avatar-group.tsx). It appears in place, then glides between people with the
+   name crossfading, so moving along the stack never blinks. v1 keeps the per-avatar names above. */
+.group { position: relative; }
+.measure { position: absolute; top: 0; left: 0; display: flex; visibility: hidden; pointer-events: none; }
+.measure > span, .glide { box-sizing: border-box; padding: 4px 8px; font-size: var(--text-xs); font-weight: 500; line-height: var(--leading-body); white-space: nowrap; }
+.glide { display: none; }
+:root .glide {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 8px);
+  left: 0;
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--foreground);
+  color: var(--background);
+  box-shadow: var(--shadow-raised);
+  pointer-events: none;
+}
+.glideName { display: block; }
+:root .tip { display: none; }
