@@ -10,6 +10,8 @@
         <ServerGarbageCollection>true</ServerGarbageCollection>
         <!-- 保证代码始终经 AOT 分析器检查（即使某次发布关闭 PublishAot） -->
         <IsAotCompatible>true</IsAotCompatible>
+        <!-- .NET 10+ Native AOT 默认裁剪出站 SocketsHttpHandler 的 HTTP/3 客户端支持，FG-Link 需显式保留 -->
+        <Http3Support>true</Http3Support>
     </PropertyGroup>
 
     <!-- 默认启用 Native AOT，可通过命令行 -p:PublishAot=false 覆盖（如 release 工作流的单文件产物） -->

@@ -326,7 +326,12 @@ public sealed class PeerWarmupBackgroundService(
         bool allowAnyServerCertificate,
         CancellationToken ct)
     {
-        var invoker = PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(useHttp3, allowAnyServerCertificate);
+        // 手动 HTTP/3 探测使用独立短生命周期 handler，避免命中共享连接池 10 分钟 Alt-Svc 失败黑名单
+        var shouldDispose = allowAnyServerCertificate || useHttp3;
+        var invoker = PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(
+            useHttp3,
+            allowAnyServerCertificate,
+            freshInstance: shouldDispose);
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -371,11 +376,15 @@ public sealed class PeerWarmupBackgroundService(
         }
         catch (Exception ex)
         {
-            return new SingleProbeOutcome(false, false, null, null, ex.Message);
+            var detail = ex.InnerException is { Message.Length: > 0 } inner &&
+                         !string.Equals(inner.Message, ex.Message, StringComparison.Ordinal)
+                ? $"{ex.Message} ({inner.Message})"
+                : ex.Message;
+            return new SingleProbeOutcome(false, false, null, null, detail);
         }
         finally
         {
-            if (allowAnyServerCertificate)
+            if (shouldDispose)
                 invoker.Dispose();
         }
     }

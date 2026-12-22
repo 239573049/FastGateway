@@ -39,14 +39,17 @@ public sealed class PeerForwarderHttpClientFactory : IForwarderHttpClientFactory
         new(() => new HttpMessageInvoker(SharedH2Handler.Value, disposeHandler: false),
             LazyThreadSafetyMode.ExecutionAndPublication);
 
-    public static HttpMessageInvoker CreateSharedProbeInvoker(bool enableHttp3, bool allowAnyServerCertificate = false)
+    public static HttpMessageInvoker CreateSharedProbeInvoker(
+        bool enableHttp3,
+        bool allowAnyServerCertificate = false,
+        bool freshInstance = false)
     {
-        if (!allowAnyServerCertificate)
+        if (!allowAnyServerCertificate && !freshInstance)
         {
             return enableHttp3 ? SharedH3ProbeInvoker.Value : SharedH2ProbeInvoker.Value;
         }
 
-        return new HttpMessageInvoker(CreateLfnHandler(enableHttp3, allowAnyCert: true), disposeHandler: true);
+        return new HttpMessageInvoker(CreateLfnHandler(enableHttp3, allowAnyServerCertificate), disposeHandler: true);
     }
 
     public HttpMessageInvoker CreateClient(ForwarderHttpClientContext context)
