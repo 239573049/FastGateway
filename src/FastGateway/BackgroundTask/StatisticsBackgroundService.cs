@@ -1,3 +1,7 @@
+using System.Buffers;
+using System.Globalization;
+using System.IO.Hashing;
+using System.Runtime.InteropServices;
 using System.Text;
 using FastGateway.Services;
 using FastGateway.Services.Statistics;
@@ -23,7 +27,24 @@ public sealed class StatisticsBackgroundService(
     private const int MetaFlushBatches = 60;
     private const string GeoZhBackfillMetaKey = "geo_zh_country_v1_completed";
 
-    private static readonly int[] UnboundedDimTypes = [StatDimType.RefererHost, StatDimType.RefererUrl, StatDimType.Path];
+    // 预缓存 HTTP 状态码文本（100..599），避免每条日志 ToString() 分配
+    private static readonly string[] StatusCodeStrings = BuildStatusCodeStrings();
+
+    private static string[] BuildStatusCodeStrings()
+    {
+        var arr = new string[500];
+        for (var i = 0; i < arr.Length; i++)
+            arr[i] = (i + 100).ToString(CultureInfo.InvariantCulture);
+        return arr;
+    }
+
+    private static string FormatStatusCode(int status)
+    {
+        var index = status - 100;
+        return (uint)index < (uint)StatusCodeStrings.Length
+            ? StatusCodeStrings[index]
+            : status.ToString(CultureInfo.InvariantCulture);
+    }
 
     // 无界维度基数限制追踪（当前小时内 (bucket,host,type) 已见 key 集合）
     private readonly Dictionary<(long Bucket, string Host, int Type), HashSet<string>> _dimKeyTracker = new();
@@ -274,10 +295,10 @@ public sealed class StatisticsBackgroundService(
 
     private void WriteBatch(SqliteConnection connection, List<RequestStatEntry> batch)
     {
-        var rows = new List<RequestLogRow>(batch.Count);
+        List<RequestLogRow> rows = [with(capacity: batch.Count)];
         var buckets = new Dictionary<(int Granularity, long Bucket, string Host), BucketAgg>();
         var dims = new Dictionary<(long Bucket, string Host, int Type, string Key), DimAgg>();
-        var uniques = new List<UniqueRow>();
+        List<UniqueRow> uniques = [with(capacity: batch.Count * 2)];
 
         foreach (var entry in batch) Accumulate(entry, rows, buckets, dims, uniques);
 
@@ -390,7 +411,9 @@ public sealed class StatisticsBackgroundService(
         var (os, browser) = UserAgentService.Parse(entry.UserAgent);
         var (refererHost, refererUrl) = ParseReferer(entry.Referer, entry.Host);
 
-        var visitorHash = Hash($"{entry.Ip}|{entry.UserAgent}");
+        var visitorHash = HashPair(entry.Ip, entry.UserAgent);
+        var ipHash = Hash(entry.Ip);
+        var statusText = FormatStatusCode(entry.Status);
         var isBlocked = entry.Blocked != 0;
 
         rows.Add(new RequestLogRow
@@ -416,6 +439,7 @@ public sealed class StatisticsBackgroundService(
 
         var minuteBucket = entry.Ts / 60 * 60;
         var hourBucket = entry.Ts / 3600 * 3600;
+        var day = LocalDay(entry.Ts);
 
         foreach (var host in (ReadOnlySpan<string>)[entry.Host, string.Empty])
         {
@@ -427,7 +451,7 @@ public sealed class StatisticsBackgroundService(
                 AccumulateDim(dims, hourBucket, host, StatDimType.Province, province, isBlocked);
             AccumulateDim(dims, hourBucket, host, StatDimType.Os, os, isBlocked);
             AccumulateDim(dims, hourBucket, host, StatDimType.Browser, browser, isBlocked);
-            AccumulateDim(dims, hourBucket, host, StatDimType.Status, entry.Status.ToString(), isBlocked);
+            AccumulateDim(dims, hourBucket, host, StatDimType.Status, statusText, isBlocked);
             AccumulateDim(dims, hourBucket, host, StatDimType.Path, entry.Path, isBlocked);
             if (refererHost.Length > 0)
             {
@@ -435,11 +459,10 @@ public sealed class StatisticsBackgroundService(
                 AccumulateDim(dims, hourBucket, host, StatDimType.RefererUrl, refererUrl, isBlocked);
             }
 
-            var day = LocalDay(entry.Ts);
-            AccumulateUnique(uniques, day, host, StatUniqueKind.Ip, Hash(entry.Ip));
+            AccumulateUnique(uniques, day, host, StatUniqueKind.Ip, ipHash);
             AccumulateUnique(uniques, day, host, StatUniqueKind.Visitor, visitorHash);
             if (isBlocked)
-                AccumulateUnique(uniques, day, host, StatUniqueKind.BlockedIp, Hash(entry.Ip));
+                AccumulateUnique(uniques, day, host, StatUniqueKind.BlockedIp, ipHash);
         }
     }
 
@@ -449,13 +472,10 @@ public sealed class StatisticsBackgroundService(
         in RequestStatEntry entry,
         bool isBlocked)
     {
-        if (!buckets.TryGetValue(key, out var agg))
-        {
-            agg = new BucketAgg();
-            buckets[key] = agg;
-        }
+        ref var agg = ref CollectionsMarshal.GetValueRefOrAddDefault(buckets, key, out var exists);
+        if (!exists) agg = new BucketAgg();
 
-        agg.Requests++;
+        agg!.Requests++;
         if (entry.IsPage) agg.PageViews++;
         if (isBlocked)
         {
@@ -483,13 +503,10 @@ public sealed class StatisticsBackgroundService(
         key = LimitDimKey(bucket, host, type, key);
 
         var dimKey = (bucket, host, type, key);
-        if (!dims.TryGetValue(dimKey, out var agg))
-        {
-            agg = new DimAgg();
-            dims[dimKey] = agg;
-        }
+        ref var agg = ref CollectionsMarshal.GetValueRefOrAddDefault(dims, dimKey, out var exists);
+        if (!exists) agg = new DimAgg();
 
-        agg.Cnt++;
+        agg!.Cnt++;
         if (isBlocked) agg.Blocked++;
     }
 
@@ -498,7 +515,7 @@ public sealed class StatisticsBackgroundService(
     /// </summary>
     private string LimitDimKey(long bucket, string host, int type, string key)
     {
-        if (Array.IndexOf(UnboundedDimTypes, type) < 0) return key;
+        if (type is not (StatDimType.RefererHost or StatDimType.RefererUrl or StatDimType.Path)) return key;
 
         var trackerKey = (bucket, host, type);
         if (!_dimKeyTracker.TryGetValue(trackerKey, out var seen))
@@ -569,7 +586,44 @@ public sealed class StatisticsBackgroundService(
 
     private static long Hash(string value)
     {
-        return unchecked((long)System.IO.Hashing.XxHash64.HashToUInt64(Encoding.UTF8.GetBytes(value)));
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        byte[]? rented = null;
+        try
+        {
+            Span<byte> buf = maxBytes <= 512
+                ? stackalloc byte[512]
+                : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+            var written = Encoding.UTF8.GetBytes(value, buf);
+            return unchecked((long)XxHash64.HashToUInt64(buf[..written]));
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    /// <summary>
+    ///     等价于 Hash($"{first}|{second}")，但直接在栈/池缓冲区拼接 UTF-8 字节，零字符串与字节数组分配。
+    /// </summary>
+    private static long HashPair(string first, string? second)
+    {
+        var secondSpan = second.AsSpan();
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(first.Length) + 1 + Encoding.UTF8.GetMaxByteCount(secondSpan.Length);
+        byte[]? rented = null;
+        try
+        {
+            Span<byte> buf = maxBytes <= 512
+                ? stackalloc byte[512]
+                : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+            var pos = Encoding.UTF8.GetBytes(first, buf);
+            buf[pos++] = (byte)'|';
+            pos += Encoding.UTF8.GetBytes(secondSpan, buf[pos..]);
+            return unchecked((long)XxHash64.HashToUInt64(buf[..pos]));
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static int LocalDay(long ts)

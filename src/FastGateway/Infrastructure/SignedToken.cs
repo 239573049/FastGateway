@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -13,11 +16,15 @@ namespace FastGateway.Infrastructure;
 /// </summary>
 public static class SignedToken
 {
+    private const int StackHashThreshold = 512;
+    private static readonly ConcurrentDictionary<Type, byte[]> DomainPrefixes = new();
+
     public static string Sign<T>(T value, JsonTypeInfo<T> typeInfo, byte[] key)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
-        var signature = ComputeSignature(key, typeInfo, payload);
-        return $"{Base64UrlEncode(payload)}.{Base64UrlEncode(signature)}";
+        Span<byte> signature = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        ComputeSignature(key, typeInfo, payload, signature);
+        return $"{Base64Url.EncodeToString(payload)}.{Base64Url.EncodeToString(signature)}";
     }
 
     public static bool TryRead<T>(string? encoded, JsonTypeInfo<T> typeInfo, byte[] key, out T value)
@@ -25,17 +32,38 @@ public static class SignedToken
         value = default!;
         if (string.IsNullOrWhiteSpace(encoded)) return false;
 
-        var separator = encoded.IndexOf('.');
-        if (separator <= 0 || separator == encoded.Length - 1) return false;
+        var span = encoded.AsSpan();
+        var separator = span.IndexOf('.');
+        if (separator <= 0 || separator == span.Length - 1) return false;
 
+        var payloadChars = span[..separator];
+        var sigChars = span[(separator + 1)..];
+        var maxPayloadBytes = Base64Url.GetMaxDecodedLength(payloadChars.Length);
+        var maxSigBytes = Base64Url.GetMaxDecodedLength(sigChars.Length);
+        if (maxSigBytes > 64) return false;
+
+        byte[]? rentedPayload = null;
         try
         {
-            var payload = Base64UrlDecode(encoded[..separator]);
-            var signature = Base64UrlDecode(encoded[(separator + 1)..]);
-            var expected = ComputeSignature(key, typeInfo, payload);
-            if (!CryptographicOperations.FixedTimeEquals(signature, expected)) return false;
+            Span<byte> payloadBuf = maxPayloadBytes <= StackHashThreshold
+                ? stackalloc byte[StackHashThreshold]
+                : (rentedPayload = ArrayPool<byte>.Shared.Rent(maxPayloadBytes));
 
-            var deserialized = JsonSerializer.Deserialize(payload, typeInfo);
+            if (!Base64Url.TryDecodeFromChars(payloadChars, payloadBuf, out var payloadLen))
+                return false;
+
+            Span<byte> sigBuf = stackalloc byte[64];
+            if (!Base64Url.TryDecodeFromChars(sigChars, sigBuf, out var sigLen) ||
+                sigLen != HMACSHA256.HashSizeInBytes)
+                return false;
+
+            var payloadSlice = payloadBuf[..payloadLen];
+            Span<byte> expected = stackalloc byte[HMACSHA256.HashSizeInBytes];
+            ComputeSignature(key, typeInfo, payloadSlice, expected);
+            if (!CryptographicOperations.FixedTimeEquals(sigBuf[..sigLen], expected))
+                return false;
+
+            var deserialized = JsonSerializer.Deserialize(payloadSlice, typeInfo);
             if (deserialized == null) return false;
 
             value = deserialized;
@@ -49,33 +77,59 @@ public static class SignedToken
         {
             return false;
         }
+        finally
+        {
+            if (rentedPayload is not null)
+                ArrayPool<byte>.Shared.Return(rentedPayload);
+        }
     }
 
-    private static byte[] ComputeSignature(byte[] key, JsonTypeInfo typeInfo, byte[] payload)
+    private static void ComputeSignature(byte[] key, JsonTypeInfo typeInfo, ReadOnlySpan<byte> payload,
+        Span<byte> destination)
     {
-        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
-        hmac.AppendData(Encoding.UTF8.GetBytes(typeInfo.Type.FullName ?? typeInfo.Type.Name));
-        hmac.AppendData([0]);
-        hmac.AppendData(payload);
-        return hmac.GetHashAndReset();
+        var prefix = DomainPrefixes.GetOrAdd(typeInfo.Type, static type =>
+        {
+            var name = type.FullName ?? type.Name;
+            var byteCount = Encoding.UTF8.GetByteCount(name);
+            var buf = new byte[byteCount + 1];
+            Encoding.UTF8.GetBytes(name, buf);
+            buf[byteCount] = 0;
+            return buf;
+        });
+
+        var totalLen = prefix.Length + payload.Length;
+        byte[]? rented = null;
+        try
+        {
+            Span<byte> buffer = totalLen <= StackHashThreshold
+                ? stackalloc byte[StackHashThreshold]
+                : (rented = ArrayPool<byte>.Shared.Rent(totalLen));
+
+            prefix.CopyTo(buffer);
+            payload.CopyTo(buffer[prefix.Length..]);
+            HMACSHA256.HashData(key, buffer[..totalLen], destination);
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public static string CreateNonce()
     {
         Span<byte> bytes = stackalloc byte[16];
         RandomNumberGenerator.Fill(bytes);
-        return Base64UrlEncode(bytes);
+        return Base64Url.EncodeToString(bytes);
     }
 
     public static string Base64UrlEncode(ReadOnlySpan<byte> bytes)
     {
-        return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return Base64Url.EncodeToString(bytes);
     }
 
     public static byte[] Base64UrlDecode(string value)
     {
-        var normalized = value.Replace('-', '+').Replace('_', '/');
-        normalized = normalized.PadRight(normalized.Length + (4 - normalized.Length % 4) % 4, '=');
-        return Convert.FromBase64String(normalized);
+        return Base64Url.DecodeFromChars(value);
     }
 }

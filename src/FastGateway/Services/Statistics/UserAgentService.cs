@@ -44,7 +44,13 @@ public static class UserAgentService
             var browser = info.Name;
 
             if (string.IsNullOrEmpty(browser) && info.Type == HttpUserAgentType.Robot) browser = "Bot";
-            if (string.IsNullOrEmpty(os) && StartsWithAny(userAgent, "curl/", "Wget/")) os = userAgent.Split('/')[0];
+            if (string.IsNullOrEmpty(os) &&
+                (userAgent.StartsWith("curl/", StringComparison.OrdinalIgnoreCase) ||
+                 userAgent.StartsWith("Wget/", StringComparison.OrdinalIgnoreCase)))
+            {
+                var slash = userAgent.IndexOf('/');
+                os = slash > 0 ? userAgent[..slash] : userAgent;
+            }
 
             return (string.IsNullOrEmpty(os) ? Unknown : os,
                 string.IsNullOrEmpty(browser) ? Unknown : browser);
@@ -53,13 +59,5 @@ public static class UserAgentService
         {
             return (Unknown, Unknown);
         }
-    }
-
-    private static bool StartsWithAny(string value, params string[] prefixes)
-    {
-        foreach (var prefix in prefixes)
-            if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return true;
-        return false;
     }
 }

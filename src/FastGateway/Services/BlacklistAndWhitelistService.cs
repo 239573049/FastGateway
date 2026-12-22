@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using Core.Entities;
 using FastGateway.Dto;
 using FastGateway.Infrastructure;
+using FastGateway.Peer;
 using FastGateway.Risk;
 using FastGateway.Risk.Model;
 using FastGateway.Services.Statistics;
@@ -12,6 +13,20 @@ namespace FastGateway.Services;
 
 public static class BlacklistAndWhitelistService
 {
+    private sealed class AllowDecision { public static readonly AllowDecision Instance = new(); }
+    private sealed class DenyWhitelistDecision { public static readonly DenyWhitelistDecision Instance = new(); }
+    private sealed class DenyBlacklistDecision { public static readonly DenyBlacklistDecision Instance = new(); }
+    private sealed class DenyRegionDecision { public static readonly DenyRegionDecision Instance = new(); }
+
+    /// <summary>
+    ///     C# 15 原生 Union 类型：使用预分配单例表达访问决策，零堆分配且在 switch 表达式中由编译器强制穷举。
+    /// </summary>
+    private union IpAccessDecision(
+        AllowDecision,
+        DenyWhitelistDecision,
+        DenyBlacklistDecision,
+        DenyRegionDecision);
+
     /// <param name="BlacklistNames">精确 IP 规则所在的分组名</param>
     /// <param name="RangeGroups">含 CIDR/区间规则的分组，用于反查命中网段规则的分组名</param>
     /// <param name="WhitelistV6Subnets">白名单中 IPv6 地址（及长于 /64 的网段）所在的 /64</param>
@@ -109,8 +124,8 @@ public static class BlacklistAndWhitelistService
 
     private static (HashSet<string> Subnets, IpPolicyMatcher Wide) BuildWhitelistV6Index(List<string> rules)
     {
-        var subnets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var wide = new List<string>();
+        HashSet<string> subnets = [with(StringComparer.OrdinalIgnoreCase)];
+        List<string> wide = [];
         foreach (var rule in rules)
         {
             var slash = rule.IndexOf('/');
@@ -153,19 +168,41 @@ public static class BlacklistAndWhitelistService
     /// <param name="enableBlacklist">是否启用黑名单</param>
     /// <param name="enableWhitelist">是否启用白名单</param>
     /// <returns>是否允许通过</returns>
+    private static IpAccessDecision EvaluateAccess(
+        IpPolicySnapshot snapshot,
+        string ip,
+        bool enableBlacklist,
+        bool enableWhitelist,
+        HttpContext? context)
+    {
+        if (enableWhitelist && !snapshot.Whitelist.IsEmpty)
+            return snapshot.Whitelist.Contains(ip) ? AllowDecision.Instance : DenyWhitelistDecision.Instance;
+
+        if (enableBlacklist)
+        {
+            if (snapshot.Blacklist.Contains(ip) &&
+                (context is null || !IsJevOnlyBanOnExcludedHost(snapshot, ip, context)))
+                return DenyBlacklistDecision.Instance;
+
+            if (snapshot.RegionBlacklist.Contains(ip))
+                return DenyRegionDecision.Instance;
+        }
+
+        return AllowDecision.Instance;
+    }
+
     public static bool IsAllowed(string? ip, bool enableBlacklist, bool enableWhitelist)
     {
         if (string.IsNullOrWhiteSpace(ip)) return true;
 
         var snapshot = Volatile.Read(ref _snapshot);
-
-        if (enableWhitelist && !snapshot.Whitelist.IsEmpty)
-            return snapshot.Whitelist.Contains(ip);
-
-        if (enableBlacklist && (snapshot.Blacklist.Contains(ip) || snapshot.RegionBlacklist.Contains(ip)))
-            return false;
-
-        return true;
+        return EvaluateAccess(snapshot, ip, enableBlacklist, enableWhitelist, context: null) switch
+        {
+            AllowDecision => true,
+            DenyWhitelistDecision => false,
+            DenyBlacklistDecision => false,
+            DenyRegionDecision => false
+        };
     }
 
     public static bool IsWhitelisted(string? ip)
@@ -201,51 +238,35 @@ public static class BlacklistAndWhitelistService
     {
         RefreshCache(blacklistAndWhitelists);
 
-        app.Use(async (context, next) =>
+        // 同步尾调用中间件 + C# 15 Union 穷举决策：放行路径零异步状态机、零堆分配
+        app.Use((context, next) =>
         {
+            if (PeerProtocol.ShouldBypassMiddlewares(context))
+                return next(context);
+
             var ip = ClientIpHelper.GetClientIp(context);
             if (string.IsNullOrWhiteSpace(ip))
-            {
-                await next(context);
-                return;
-            }
+                return next(context);
 
             var snapshot = Volatile.Read(ref _snapshot);
-
-            if (enableWhitelist && !snapshot.Whitelist.IsEmpty)
+            var decision = EvaluateAccess(snapshot, ip, enableBlacklist, enableWhitelist, context);
+            return decision switch
             {
-                if (snapshot.Whitelist.Contains(ip))
-                {
-                    await next(context);
-                    return;
-                }
-
-                context.Items[StatisticsCollector.BlockReasonKey] = (byte)BlockReason.Whitelist;
-                context.Response.StatusCode = 403;
-                return;
-            }
-
-            if (enableBlacklist)
-            {
-                if (snapshot.Blacklist.Contains(ip) && !IsJevOnlyBanOnExcludedHost(snapshot, ip, context))
-                {
-                    context.Items[StatisticsCollector.BlockReasonKey] = (byte)BlockReason.Blacklist;
-                    context.Response.StatusCode = 403;
-                    return;
-                }
-
-                if (snapshot.RegionBlacklist.Contains(ip))
-                {
-                    context.Items[StatisticsCollector.BlockReasonKey] = (byte)BlockReason.Region;
-                    context.Response.StatusCode = 403;
-                    return;
-                }
-            }
-
-            await next(context);
+                AllowDecision => next(context),
+                DenyWhitelistDecision => Reject(context, BlockReason.Whitelist),
+                DenyBlacklistDecision => Reject(context, BlockReason.Blacklist),
+                DenyRegionDecision => Reject(context, BlockReason.Region)
+            };
         });
 
         return app;
+    }
+
+    private static Task Reject(HttpContext context, BlockReason reason)
+    {
+        context.Items[StatisticsCollector.BlockReasonKey] = (byte)reason;
+        context.Response.StatusCode = 403;
+        return Task.CompletedTask;
     }
 
     /// <summary>仅因 Jev 自动封禁命中、且访问的是 Jev 排除域名时放行。</summary>

@@ -115,6 +115,7 @@ public static class StreamProxyManager
         private readonly StreamForward _rule;
         private readonly CancellationTokenSource _cts = new();
         private readonly int[] _upstreamConnections;
+        private readonly IPEndPoint?[] _staticEndPoints;
         private readonly ConcurrentDictionary<SocketAddress, UdpSession> _udpSessions = new();
         private readonly int _maxTcpConnections;
         private readonly int _maxUdpSessions;
@@ -129,6 +130,14 @@ public static class StreamProxyManager
         {
             _rule = rule;
             _upstreamConnections = new int[rule.UpStreams.Count];
+            _staticEndPoints = new IPEndPoint?[rule.UpStreams.Count];
+            for (var i = 0; i < rule.UpStreams.Count; i++)
+            {
+                var up = rule.UpStreams[i];
+                if (IPAddress.TryParse(up.Host, out var parsedIp))
+                    _staticEndPoints[i] = new IPEndPoint(parsedIp, up.Port);
+            }
+
             _maxTcpConnections = rule.MaxTcpConnections > 0
                 ? rule.MaxTcpConnections
                 : DefaultMaxTcpConnections;
@@ -255,25 +264,39 @@ public static class StreamProxyManager
         }
 
         /// <summary>
-        ///     单向数据泵：读到 EOF 时对目标传播半关闭；有数据则刷新空闲计时。
+        ///     单向数据泵：读到 EOF 时对目标传播半关闭；有数据则按节流间隔刷新空闲计时，
+        ///     避免每次 ReceiveAsync 都争抢 CancelAfter 内部计时器锁。
         /// </summary>
         private async Task PumpAsync(Socket from, Socket to, CancellationTokenSource idleCts, CancellationToken token)
         {
             var buffer = ArrayPool<byte>.Shared.Rent(TcpBufferSize);
-            var resetIdle = _rule.IdleTimeoutSeconds > 0;
-            var idle = TimeSpan.FromSeconds(_rule.IdleTimeoutSeconds);
+            var idleSeconds = _rule.IdleTimeoutSeconds;
+            var resetIdle = idleSeconds > 0;
+            var idle = resetIdle ? TimeSpan.FromSeconds(idleSeconds) : Timeout.InfiniteTimeSpan;
+            var resetIntervalMs = resetIdle ? Math.Clamp(idleSeconds * 250L, 250L, 2000L) : 0L;
+            var lastResetTicks = Environment.TickCount64;
             try
             {
                 while (true)
                 {
-                    var read = await from.ReceiveAsync(buffer.AsMemory(0, TcpBufferSize), SocketFlags.None, token);
+                    var read = await from.ReceiveAsync(buffer.AsMemory(0, TcpBufferSize), SocketFlags.None, token)
+                        .ConfigureAwait(false);
                     if (read == 0) break; // 对端关闭写通道
 
-                    if (resetIdle) idleCts.CancelAfter(idle);
+                    if (resetIdle)
+                    {
+                        var now = Environment.TickCount64;
+                        if (now - lastResetTicks >= resetIntervalMs)
+                        {
+                            lastResetTicks = now;
+                            idleCts.CancelAfter(idle);
+                        }
+                    }
 
                     var sent = 0;
                     while (sent < read)
-                        sent += await to.SendAsync(buffer.AsMemory(sent, read - sent), SocketFlags.None, token);
+                        sent += await to.SendAsync(buffer.AsMemory(sent, read - sent), SocketFlags.None, token)
+                            .ConfigureAwait(false);
                 }
 
                 // 传播半关闭：告知对端本方向已结束
@@ -302,7 +325,7 @@ public static class StreamProxyManager
 
                 try
                 {
-                    var ep = await ResolveEndPointAsync(up.Host, up.Port, ct);
+                    var ep = _staticEndPoints[index] ?? await ResolveEndPointAsync(up.Host, up.Port, ct);
                     var socket = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
 
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -417,7 +440,7 @@ public static class StreamProxyManager
             Socket? upstream = null;
             try
             {
-                var ep = await ResolveEndPointAsync(up.Host, up.Port, ct);
+                var ep = _staticEndPoints[start] ?? await ResolveEndPointAsync(up.Host, up.Port, ct);
                 upstream = new Socket(ep.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
                 await upstream.ConnectAsync(ep, ct); // 设置默认远端，后续用 Send/Receive
             }
@@ -561,7 +584,7 @@ public static class StreamProxyManager
         private static SocketAddress CloneAddress(SocketAddress src)
         {
             var dst = new SocketAddress(src.Family, src.Size);
-            for (var i = 0; i < src.Size; i++) dst[i] = src[i];
+            src.Buffer.Span[..src.Size].CopyTo(dst.Buffer.Span);
             return dst;
         }
 
@@ -592,20 +615,22 @@ public static class StreamProxyManager
     /// </summary>
     private sealed class UdpSession : IDisposable
     {
+        private long _lastActivityTicks;
+
         public UdpSession(SocketAddress clientAddress, Socket upstreamSocket)
         {
             ClientAddress = clientAddress;
             UpstreamSocket = upstreamSocket;
-            LastActivityTicks = Environment.TickCount64;
+            _lastActivityTicks = Environment.TickCount64;
         }
 
         public SocketAddress ClientAddress { get; }
         public Socket UpstreamSocket { get; }
-        public long LastActivityTicks { get; private set; }
+        public long LastActivityTicks => Volatile.Read(ref _lastActivityTicks);
 
         public void Touch()
         {
-            LastActivityTicks = Environment.TickCount64;
+            Volatile.Write(ref _lastActivityTicks, Environment.TickCount64);
         }
 
         public void Dispose()

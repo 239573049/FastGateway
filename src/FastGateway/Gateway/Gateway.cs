@@ -6,6 +6,7 @@ using FastGateway.Extensions;
 using FastGateway.Infrastructure;
 using FastGateway.Middleware;
 using FastGateway.Options;
+using FastGateway.Peer;
 using FastGateway.Risk;
 using FastGateway.Services;
 using FastGateway.Tunnels;
@@ -442,8 +443,10 @@ public static class Gateway
             builder.Services.AddSingleton(server);
             builder.Services.AddSingleton<FailoverHttpClientPool>();
             builder.Services.AddSingleton<StandardForwarderHttpClientFactory>();
+            builder.Services.AddSingleton<PeerForwarderHttpClientFactory>();
             builder.Services.AddSingleton<FastGatewayForwarderHttpClientFactory>();
             builder.Services.AddSingleton<IForwarderHttpClientFactory>(s => s.GetRequiredService<FastGatewayForwarderHttpClientFactory>());
+            builder.Services.AddSingleton<ILoadBalancingPolicy, PeerLatencyLoadBalancingPolicy>();
             builder.Services.AddSingleton<ConfigurationService>();
             builder.Services.AddBotProtection(builder.Configuration);
 
@@ -478,17 +481,25 @@ public static class Gateway
                     string? relayTargetNode = null;
                     var isRelay = context.Cluster?.Metadata?
                         .TryGetValue(ClusterRelay.RelayMetadataKey, out relayTargetNode) == true;
+                    var isPeer = !isRelay &&
+                                 context.Cluster?.Metadata?.TryGetValue(ClientModeMetadataKey, out var clientMode) == true &&
+                                 string.Equals(clientMode, PeerProtocol.PeerClientMode, StringComparison.OrdinalIgnoreCase);
 
                     // 中继必须保留原始 Host（目标节点按域名匹配同一路由）；泛域名/CopyRequestHost 同理
-                    if (isRelay
+                    // FG-Link 路由的 Host 策略由 PeerTransformConfigurator 按 PreserveOriginalHost 独占控制
+                    if (!isPeer && (isRelay
                         || context.Route.Match.Hosts?.Any(x => x.Contains('*')) == true
-                        || server.CopyRequestHost)
+                        || server.CopyRequestHost))
                         context.AddOriginalHost();
 
-                    // 中继保留完整路径，由目标节点的同一路由自行剥前缀
+                    // 中继保留完整路径，由目标节点的同一路由自行剥前缀；FG-Link 同样遵循路径剥离后再签名
                     if (!isRelay && !string.IsNullOrEmpty(prefix)) context.AddPathRemovePrefix(prefix);
 
-                    if (isRelay)
+                    if (isPeer)
+                    {
+                        PeerTransformConfigurator.Configure(context);
+                    }
+                    else if (isRelay)
                         // 出方向：跳数 +1 并出示集群令牌，供下一跳节点信任与防环
                         context.AddRequestTransform(transformContext =>
                         {
@@ -508,18 +519,41 @@ public static class Gateway
                             return ValueTask.CompletedTask;
                         });
                     else
-                        // 直连真实上游前剥离集群内部头，避免泄漏到业务服务
+                    {
+                        // 关闭 YARP 默认 X-Forwarded-For 的 Set 覆写（否则会把已验签 FG-Link / 集群中继还原的真实客户端 IP 覆盖成中转节点 IP），
+                        // 保留 X-Forwarded-Proto/Host/Prefix 并按可信链路写入真实客户端 IP。
+                        context.UseDefaultForwarders = false;
+                        context.AddXForwardedProto();
+                        context.AddXForwardedHost();
+                        context.AddXForwardedPrefix();
+
                         context.AddRequestTransform(transformContext =>
                         {
-                            RemoveInternalRequestHeaders(transformContext.ProxyRequest.Headers);
+                            var proxyHeaders = transformContext.ProxyRequest.Headers;
+                            RemoveInternalRequestHeaders(proxyHeaders);
+                            if (PeerProtocol.GetIngressContext(transformContext.HttpContext) is
+                                { ClientIp: { Length: > 0 } peerClientIp })
+                            {
+                                proxyHeaders.Remove("X-Forwarded-For");
+                                proxyHeaders.TryAddWithoutValidation("X-Forwarded-For", peerClientIp);
+                                proxyHeaders.Remove("X-Real-IP");
+                                proxyHeaders.TryAddWithoutValidation("X-Real-IP", peerClientIp);
+                            }
+                            else if (transformContext.HttpContext.Request.Headers.TryGetValue("X-Forwarded-For",
+                                         out var xff) && xff.Count > 0)
+                            {
+                                proxyHeaders.Remove("X-Forwarded-For");
+                                proxyHeaders.TryAddWithoutValidation("X-Forwarded-For", xff.FirstOrJoined()!);
+                            }
+
                             return ValueTask.CompletedTask;
                         });
+                    }
 
                     context.ResponseTransforms.Add(new ResponseFuncTransform((transformContext =>
                     {
                         var headers = transformContext.HttpContext.Response.Headers;
-                        headers.Remove("Server");
-                        headers["Server"] = "FastGateway";
+                        headers.Server = "FastGateway";
                         headers[GatewayVersionHeader] = gatewayVersion;
 
                         return ValueTask.CompletedTask;
@@ -615,30 +649,35 @@ public static class Gateway
 
             if (server.IsHttps)
             {
-                // 反向代理只补齐上游没有声明的安全头，不改写上游自己的策略。
-                // X-Frame-Options 默认 SAMEORIGIN：DENY 会连同源 iframe 一起禁掉，把「父窗口驱动同源预览」
-                // 这类应用直接打断，浏览器还会因为拿到跨源空 frame 而不断抛 SecurityError。
-                app.Use(async (context, next) =>
+                // 预计算每个 HTTPS 网关实例的安全策略，避免每请求重复 Trim/遍历策略表与闭包分配
+                var resolvedReferrerPolicy = ResolveReferrerPolicy(server.ReferrerPolicy, upstreamDeclaresPolicy: false);
+                var resolvedFrameOptions = ResolveFrameOptions(server.FrameOptions, upstreamDeclaresFramePolicy: false);
+                Func<object, Task> onStartingSecurityHeaders = state =>
                 {
-                    context.Response.OnStarting(() =>
-                    {
-                        var headers = context.Response.Headers;
-                        TryAddSecurityHeader(headers, "X-Content-Type-Options", "nosniff");
-                        var referrerPolicy = ResolveReferrerPolicy(server.ReferrerPolicy,
-                            headers.ContainsKey("Referrer-Policy"));
-                        if (referrerPolicy is not null) headers["Referrer-Policy"] = referrerPolicy;
-                        TryAddSecurityHeader(headers, "Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-                        TryAddSecurityHeader(headers, "Strict-Transport-Security", "max-age=31536000");
+                    var ctx = (HttpContext)state;
+                    var headers = ctx.Response.Headers;
+                    TryAddSecurityHeader(headers, "X-Content-Type-Options", "nosniff");
+                    if (resolvedReferrerPolicy is not null && !headers.ContainsKey("Referrer-Policy"))
+                        headers["Referrer-Policy"] = resolvedReferrerPolicy;
+                    TryAddSecurityHeader(headers, "Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+                    TryAddSecurityHeader(headers, "Strict-Transport-Security", "max-age=31536000");
 
-                        var upstreamDeclaresFramePolicy = headers.ContainsKey("X-Frame-Options") ||
-                                                          headers.TryGetValue("Content-Security-Policy", out var csp) &&
-                                                          csp.ToString().Contains("frame-ancestors",
-                                                              StringComparison.OrdinalIgnoreCase);
-                        var frameOptions = ResolveFrameOptions(server.FrameOptions, upstreamDeclaresFramePolicy);
-                        if (frameOptions is not null) headers["X-Frame-Options"] = frameOptions;
-                        return Task.CompletedTask;
-                    });
-                    await next(context);
+                    if (resolvedFrameOptions is not null &&
+                        !headers.ContainsKey("X-Frame-Options") &&
+                        !(headers.TryGetValue("Content-Security-Policy", out var csp) &&
+                          csp.ContainsIgnoreCase("frame-ancestors")))
+                    {
+                        headers["X-Frame-Options"] = resolvedFrameOptions;
+                    }
+
+                    return Task.CompletedTask;
+                };
+
+                // 反向代理只补齐上游没有声明的安全头，不改写上游自己的策略；同步尾调用消除每请求异步帧
+                app.Use((context, next) =>
+                {
+                    context.Response.OnStarting(onStartingSecurityHeaders, context);
+                    return next(context);
                 });
             }
 
@@ -652,29 +691,24 @@ public static class Gateway
             app.UseWebSocketOriginPolicy();
 
             // 压缩只对静态文件路由生效：代理转发的动态内容透传上游的 Content-Encoding，
-            // 避免网关为上游未压缩的大响应白白消耗 CPU（WebApplication 会在用户中间件前
-            // 自动插入路由中间件，此处能拿到 YARP 路由端点的元数据）
+            // 避免网关为上游未压缩的大响应白白消耗 CPU（C# 15 扩展索引器直接读取路由元数据）
             if (server.StaticCompress)
                 app.UseWhen(
-                    ctx => ctx.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.Metadata
-                        ?.ContainsKey(Root) == true,
+                    ctx => ctx.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()[Root] is not null,
                     branch => branch.UseResponseCompression());
 
             if (is80)
                 // 用于HTTPS证书签名校验
-                app.Use(async (context, next) =>
-                {
-                    if (context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", out var token))
-                        await CertService.Challenge(context, token.Value![1..]);
-                    else
-                        await next.Invoke();
-                });
+                app.Use((context, next) =>
+                    context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", out var token)
+                        ? CertService.Challenge(context, token.Value![1..])
+                        : next(context));
 
             // HTTPS 重定向：将 80 端口的明文请求重定向到 HTTPS
             // 放在 ACME 校验之后，避免影响 HTTP-01 证书签发
             // 若前置反向代理已通过 X-Forwarded-Proto=https 声明客户端协议为 HTTPS，则不再跳转
             if (is80 && server is { IsHttps: true, RedirectHttps: true })
-                app.Use(async (context, next) =>
+                app.Use((context, next) =>
                 {
                     if (!context.Request.IsHttps && !IsForwardedHttps(context.Request))
                     {
@@ -683,20 +717,22 @@ public static class Gateway
                             $"https://{host}{context.Request.PathBase}{context.Request.Path}{context.Request.QueryString}";
                         context.Response.StatusCode = StatusCodes.Status307TemporaryRedirect;
                         context.Response.Headers.Location = location;
-                        return;
+                        return Task.CompletedTask;
                     }
 
-                    await next.Invoke();
+                    return next(context);
                 });
 
             app.UseClientIpResolution(server.Id, server.ClientIpSource);
+            // FG-Link 节点间加速入站：处理 /__fastgateway/peer/v1/ping、验签、恢复真实 IP、解压请求体与流式响应压缩
+            app.UsePeerAccelerationIngress();
             app.UseInitGatewayMiddleware();
 
             // 统计采集：在限流/黑名单之前挂载，next 之后记录，可观察到 403/429 短路后的最终状态
             app.UseStatisticsCapture(server.Id);
 
             app.UseRequestTimeouts();
-            app.Use(async (context, next) =>
+            app.Use((context, next) =>
             {
                 var timeoutFeature = context.Features.Get<IHttpRequestTimeoutFeature>();
 
@@ -710,9 +746,9 @@ public static class Gateway
                 else if (timeoutFeature != null)
                 {
                     // 请求阶段无法判定（如 AI 流式：Accept 非 SSE，靠 body stream:true 触发）。
-                    // 挂响应回调：一旦上游返回 text/event-stream，在写出响应体前豁免超时，
+                    // 挂静态响应回调：一旦上游返回 text/event-stream，在写出响应体前豁免超时，
                     // 避免长回答传输途中被请求超时切断（premature_eof）。
-                    context.Response.OnStarting(state =>
+                    context.Response.OnStarting(static state =>
                     {
                         var ctx = (HttpContext)state;
                         if (IsStreamingResponse(ctx.Response))
@@ -726,7 +762,7 @@ public static class Gateway
                     }, context);
                 }
 
-                await next(context);
+                return next(context);
             });
 
             app.UseRateLimitMiddleware(rateLimits);
@@ -744,55 +780,10 @@ public static class Gateway
             // 隧道接入端点仅在 Server 开启隧道时挂载，使 EnableTunnel 语义真正生效
             if (server.EnableTunnel)
             {
-                app.Use(async (context, next) =>
-                {
-                    if (context.Request.Path == "/internal/gateway/Server/register")
-                    {
-                        var dto = await context.Request.ReadFromJsonAsync(AppJsonContext.Default.Tunnel);
-                        if (dto == null || string.IsNullOrWhiteSpace(dto.Name))
-                        {
-                            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                            await context.Response.WriteAsJsonAsync(
-                                new CodeMessageDto { Code = 400, Message = "请求数据格式错误" },
-                                AppJsonContext.Default.CodeMessageDto);
-                            return;
-                        }
-
-                        // 节点级密钥认证；全局 TunnelToken 兼容旧客户端并自动建档
-                        var credential = TunnelNodeStore.ExtractCredential(context)
-                                         ?? dto.Token;
-                        var auth = TunnelNodeStore.Authenticate(dto.Name, credential);
-                        if (!auth.Success)
-                        {
-                            // 失败延迟，拖慢对弱 Token 的暴力尝试
-                            await Task.Delay(TimeSpan.FromSeconds(1), context.RequestAborted);
-                            context.Response.StatusCode = auth.StatusCode;
-                            await context.Response.WriteAsJsonAsync(
-                                new CodeMessageDto { Code = auth.StatusCode, Message = auth.Message },
-                                AppJsonContext.Default.CodeMessageDto);
-                            return;
-                        }
-
-                        // Route 会拼进上游地址 http://node_{name}{route}，含 @、//、\ 等字符可改写真实主机，形成 SSRF
-                        if (dto.Proxy?.Any(p => !IsSafeTunnelRoute(p.Route)) == true)
-                        {
-                            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                            await context.Response.WriteAsJsonAsync(
-                                new CodeMessageDto { Code = 400, Message = "代理规则的 Route 不合法" },
-                                AppJsonContext.Default.CodeMessageDto);
-                            return;
-                        }
-
-                        TunnelClientProxy.Register(dto, server);
-                        context.Response.StatusCode = StatusCodes.Status200OK;
-                        await context.Response.WriteAsJsonAsync(
-                            new CodeMessageDto { Code = 200, Message = "注册成功" },
-                            AppJsonContext.Default.CodeMessageDto);
-                        return;
-                    }
-
-                    await next(context);
-                });
+                app.Use((context, next) =>
+                    context.Request.Path == "/internal/gateway/Server/register"
+                        ? HandleTunnelRegisterAsync(context, server)
+                        : next(context));
                 app.Map("/internal/gateway/Server", builder =>
                 {
                     builder.UseMiddleware<AgentManagerMiddleware>();
@@ -824,32 +815,53 @@ public static class Gateway
     /// </summary>
     private static readonly ConcurrentDictionary<int, string> AltSvcCache = new();
 
-    private static void RemoveInternalRequestHeaders(HttpRequestHeaders proxyHeaders)
+    private static async Task HandleTunnelRegisterAsync(HttpContext context, Server server)
     {
-        proxyHeaders.Remove(ClusterRelay.RelayCountHeader);
-        proxyHeaders.Remove(ClusterRelay.RelayTokenHeader);
-
-        if (!proxyHeaders.TryGetValues("Cookie", out var cookieValues)) return;
-
-        var retainedCookies = new List<string>();
-        foreach (var cookieHeader in cookieValues)
+        var dto = await context.Request.ReadFromJsonAsync(AppJsonContext.Default.Tunnel);
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Name))
         {
-            foreach (var cookie in cookieHeader.Split(';'))
-            {
-                var separator = cookie.IndexOf('=');
-                var name = (separator >= 0 ? cookie[..separator] : cookie).Trim();
-                if (name.Length == 0 ||
-                    string.Equals(name, BotProtectionService.ClearanceCookieName, StringComparison.Ordinal) ||
-                    string.Equals(name, RiskGuardMiddleware.ClearanceCookieName, StringComparison.Ordinal))
-                    continue;
-
-                retainedCookies.Add(cookie.Trim());
-            }
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(
+                new CodeMessageDto { Code = 400, Message = "请求数据格式错误" },
+                AppJsonContext.Default.CodeMessageDto);
+            return;
         }
 
-        proxyHeaders.Remove("Cookie");
-        if (retainedCookies.Count > 0)
-            proxyHeaders.TryAddWithoutValidation("Cookie", string.Join("; ", retainedCookies));
+        // 节点级密钥认证；全局 TunnelToken 兼容旧客户端并自动建档
+        var credential = TunnelNodeStore.ExtractCredential(context)
+                         ?? dto.Token;
+        var auth = TunnelNodeStore.Authenticate(dto.Name, credential);
+        if (!auth.Success)
+        {
+            // 失败延迟，拖慢对弱 Token 的暴力尝试
+            await Task.Delay(TimeSpan.FromSeconds(1), context.RequestAborted);
+            context.Response.StatusCode = auth.StatusCode;
+            await context.Response.WriteAsJsonAsync(
+                new CodeMessageDto { Code = auth.StatusCode, Message = auth.Message },
+                AppJsonContext.Default.CodeMessageDto);
+            return;
+        }
+
+        // Route 会拼进上游地址 http://node_{name}{route}，含 @、//、\ 等字符可改写真实主机，形成 SSRF
+        if (dto.Proxy?.Any(p => !IsSafeTunnelRoute(p.Route)) == true)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(
+                new CodeMessageDto { Code = 400, Message = "代理规则的 Route 不合法" },
+                AppJsonContext.Default.CodeMessageDto);
+            return;
+        }
+
+        TunnelClientProxy.Register(dto, server);
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        await context.Response.WriteAsJsonAsync(
+            new CodeMessageDto { Code = 200, Message = "注册成功" },
+            AppJsonContext.Default.CodeMessageDto);
+    }
+
+    private static void RemoveInternalRequestHeaders(HttpRequestHeaders proxyHeaders)
+    {
+        HttpHotPathExtensions.RemoveInternalRequestHeaders(proxyHeaders);
     }
 
     private static WebApplication UseInitGatewayMiddleware(this WebApplication app)
@@ -883,8 +895,8 @@ public static class Gateway
             }
 
             // 覆写 X-Forwarded-For 为直连 IP：防止客户端伪造的 XFF 链透传给上游；
-            // 可信中继保留上一跳网关写入的真实客户端 IP
-            if (!trustedRelay)
+            // 可信集群中继或已验签的 FG-Link 加速节点保留上一跳写入的真实客户端 IP
+            if (!trustedRelay && PeerProtocol.GetIngressContext(context) is null)
                 requestHeaders["X-Forwarded-For"] = ip?.ToString();
 
             if (context.Request.IsHttps)
@@ -1025,10 +1037,27 @@ public static class Gateway
         return false;
     }
 
-    private static ForwarderRequestConfig CreateHttpRequestConfig(Server server, bool isTunnel)
+    private static ForwarderRequestConfig CreateHttpRequestConfig(
+        Server server,
+        bool isTunnel,
+        PeerAccelerationConfig? peerAcceleration = null)
     {
         var timeoutSeconds = server.Timeout > 0 ? server.Timeout : 900;
         if (timeoutSeconds < 600) timeoutSeconds = 600;
+
+        if (!isTunnel && peerAcceleration is { Enable: true })
+        {
+            var isH2Only = peerAcceleration.Transport == PeerTransportMode.Http2KeepAlive;
+            return new ForwarderRequestConfig
+            {
+                ActivityTimeout = TimeSpan.FromSeconds(timeoutSeconds),
+                AllowResponseBuffering = false,
+                Version = isH2Only ? HttpVersion.Version20 : HttpVersion.Version30,
+                VersionPolicy = peerAcceleration.Transport == PeerTransportMode.Http3Only
+                    ? HttpVersionPolicy.RequestVersionExact
+                    : HttpVersionPolicy.RequestVersionOrLower
+            };
+        }
 
         // 与 v2.14.0 对齐：默认 Version=2.0 + OrLower。进程未开 Http2UnencryptedSupport 时，
         // 明文 http:// 上游由 .NET 静默降级为 HTTP/1.1（不做 h2c 探测），
@@ -1045,14 +1074,39 @@ public static class Gateway
         };
     }
 
-    private static Dictionary<string, string> CreateClusterMetadata(string? service)
+    private static Dictionary<string, string> CreateClusterMetadata(
+        string? service,
+        PeerAccelerationConfig? peerAcceleration = null)
     {
+        if (IsTunnelService(service))
+        {
+            return new Dictionary<string, string>(1)
+            {
+                { ClientModeMetadataKey, TunnelClientMode }
+            };
+        }
+
+        if (peerAcceleration is { Enable: true })
+        {
+            var metadata = new Dictionary<string, string>(7)
+            {
+                { ClientModeMetadataKey, PeerProtocol.PeerClientMode },
+                { PeerProtocol.TransportMetadataKey, peerAcceleration.Transport.ToString() },
+                { PeerProtocol.CompressionMetadataKey, peerAcceleration.Compression.ToString() },
+                { PeerProtocol.BypassMetadataKey, peerAcceleration.BypassPeerMiddlewares ? "true" : "false" },
+                { PeerProtocol.WarmMetadataKey, peerAcceleration.WarmConnections.ToString() },
+                { PeerProtocol.PreserveHostMetadataKey, peerAcceleration.PreserveOriginalHost ? "true" : "false" }
+            };
+
+            if (!string.IsNullOrWhiteSpace(peerAcceleration.Secret))
+                metadata[PeerProtocol.SecretMetadataKey] = peerAcceleration.Secret.Trim();
+
+            return metadata;
+        }
+
         return new Dictionary<string, string>(1)
         {
-            {
-                ClientModeMetadataKey,
-                IsTunnelService(service) ? TunnelClientMode : StandardClientMode
-            }
+            { ClientModeMetadataKey, StandardClientMode }
         };
     }
 
@@ -1078,15 +1132,8 @@ public static class Gateway
 
     private static bool IsSseRequest(HttpRequest request)
     {
-        // 标准 SSE：显式 Accept: text/event-stream
-        if (request.Headers.Accept.ToString().Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        // AI/LLM 流式补全：很多客户端（Anthropic/OpenAI SDK、各类中转）用 Accept: application/json + 请求体
-        // "stream": true 触发流式响应，Accept 头并非 text/event-stream。这类响应同样是长连接 SSE，
-        // 若不豁免超时会在 100s（或默认策略）处被切断，客户端报 premature_eof。
-        // 不读取/缓冲请求体（会破坏转发），仅按方法+Content-Type 粗筛，真正判定交由响应阶段的 Content-Type。
-        return false;
+        // 标准 SSE：显式 Accept: text/event-stream（零分配扫描 StringValues）
+        return request.Headers.Accept.ContainsIgnoreCase("text/event-stream");
     }
 
     /// <summary>
@@ -1104,24 +1151,15 @@ public static class Gateway
     /// </summary>
     private static bool IsForwardedHttps(HttpRequest request)
     {
-        if (!request.Headers.TryGetValue("X-Forwarded-Proto", out var forwardedProto))
-            return false;
-
-        var value = forwardedProto.ToString();
-        if (string.IsNullOrWhiteSpace(value))
-            return false;
-
-        // 可能是 "https" 或 "https,http" 等多值，取第一个
-        var separatorIndex = value.IndexOf(',');
-        var proto = separatorIndex >= 0 ? value.AsSpan(0, separatorIndex) : value.AsSpan();
-        return proto.Trim().Equals("https", StringComparison.OrdinalIgnoreCase);
+        return request.Headers.TryGetValue("X-Forwarded-Proto", out var forwardedProto) &&
+               forwardedProto.FirstCommaSegmentEqualsIgnoreCase("https");
     }
 
     private static (IReadOnlyList<RouteConfig> routes, IReadOnlyList<ClusterConfig> clusters) BuildConfig(
         DomainName[] domainNames, Server server)
     {
-        var routes = new List<RouteConfig>();
-        var clusters = new List<ClusterConfig>();
+        List<RouteConfig> routes = [with(capacity: domainNames.Length)];
+        List<ClusterConfig> clusters = [with(capacity: domainNames.Length)];
 
         foreach (var domainName in domainNames)
         {
@@ -1226,6 +1264,8 @@ public static class Gateway
                         Address = domainName.Service
                     };
 
+                var isTunnel = IsTunnelService(domainName.Service);
+                var peerConfig = isTunnel ? null : domainName.PeerAcceleration;
                 var cluster = new ClusterConfig
                 {
                     ClusterId = domainName.Id,
@@ -1239,8 +1279,8 @@ public static class Gateway
                         }
                     },
                     HealthCheck = CreateHealthCheckConfig(domainName),
-                    HttpRequest = CreateHttpRequestConfig(server, IsTunnelService(domainName.Service)),
-                    Metadata = CreateClusterMetadata(domainName.Service)
+                    HttpRequest = CreateHttpRequestConfig(server, isTunnel, peerConfig),
+                    Metadata = CreateClusterMetadata(domainName.Service, peerConfig)
                 };
 
                 clusters.Add(cluster);
@@ -1261,16 +1301,19 @@ public static class Gateway
                     });
                 }
 
+                var isTunnelCluster = domainName.UpStreams.Count > 0
+                                      && domainName.UpStreams.TrueForAll(u => IsTunnelService(u.Service));
+                var peerConfig = isTunnelCluster ? null : domainName.PeerAcceleration;
                 var cluster = new ClusterConfig
                 {
                     ClusterId = domainName.Id,
                     Destinations = destinations,
-                    LoadBalancingPolicy = LoadBalancingPolicies.LeastRequests,
+                    LoadBalancingPolicy = peerConfig is { Enable: true }
+                        ? PeerLatencyLoadBalancingPolicy.PolicyName
+                        : LoadBalancingPolicies.LeastRequests,
                     HealthCheck = CreateHealthCheckConfig(domainName),
-                    HttpRequest = CreateHttpRequestConfig(server,
-                        domainName.UpStreams.Count > 0
-                        && domainName.UpStreams.TrueForAll(u => IsTunnelService(u.Service))),
-                    Metadata = CreateClusterMetadata(null)
+                    HttpRequest = CreateHttpRequestConfig(server, isTunnelCluster, peerConfig),
+                    Metadata = CreateClusterMetadata(null, peerConfig)
                 };
 
                 clusters.Add(cluster);

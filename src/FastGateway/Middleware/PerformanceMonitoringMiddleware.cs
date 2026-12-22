@@ -12,16 +12,18 @@ public class PerformanceMonitoringMiddleware
         _next = next;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         // /api/v1/qps 内部含 1 秒阻塞的网络采样，且被仪表盘每 3 秒轮询，
-        // 计入统计会把 P95/P99 与成功率数据污染成“监控自己”，这里直接跳过。
+        // 计入统计会把 P95/P99 与成功率数据污染成“监控自己”，同步尾调用直接跳过。
         if (context.Request.Path.StartsWithSegments("/api/v1/qps", StringComparison.OrdinalIgnoreCase))
-        {
-            await _next(context);
-            return;
-        }
+            return _next(context);
 
+        return InvokeTrackedAsync(context);
+    }
+
+    private async Task InvokeTrackedAsync(HttpContext context)
+    {
         // GetTimestamp 免去每请求一个 Stopwatch 对象分配
         var start = Stopwatch.GetTimestamp();
 

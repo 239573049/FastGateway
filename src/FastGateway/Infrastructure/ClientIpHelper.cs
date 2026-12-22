@@ -8,7 +8,18 @@ namespace FastGateway.Infrastructure;
 
 public static class ClientIpHelper
 {
-    private static readonly ConcurrentDictionary<string, ClientIpSource> ServerSources = new();
+    private sealed class ServerSourceCell(ClientIpSource initial)
+    {
+        private int _source = (int)initial;
+
+        public ClientIpSource Value
+        {
+            get => (ClientIpSource)Volatile.Read(ref _source);
+            set => Volatile.Write(ref _source, (int)value);
+        }
+    }
+
+    private static readonly ConcurrentDictionary<string, ServerSourceCell> ServerSources = new(StringComparer.Ordinal);
     private static readonly object ResolvedClientIpKey = new();
 
     public const string ResolvedClientIpHeader = "X-FastGateway-Client-IP";
@@ -16,7 +27,15 @@ public static class ClientIpHelper
     public static void SetClientIpSource(string serverId, ClientIpSource source)
     {
         if (string.IsNullOrWhiteSpace(serverId)) return;
-        ServerSources[serverId] = source;
+        if (ServerSources.TryGetValue(serverId, out var cell))
+            cell.Value = source;
+        else
+            ServerSources.AddOrUpdate(serverId, static (_, s) => new ServerSourceCell(s),
+                static (_, existing, s) =>
+                {
+                    existing.Value = s;
+                    return existing;
+                }, source);
     }
 
     public static void RemoveClientIpSource(string serverId)
@@ -29,17 +48,21 @@ public static class ClientIpHelper
         ClientIpSource defaultSource)
     {
         SetClientIpSource(serverId, defaultSource);
+        var cell = ServerSources.GetOrAdd(serverId, static (_, s) => new ServerSourceCell(s), defaultSource);
 
-        return app.Use(async (context, next) =>
+        // 同步尾调用：直接返回 next(context)，省去每请求异步帧开销与字典哈希查找
+        return app.Use((context, next) =>
         {
             context.Request.Headers.Remove(ResolvedClientIpHeader);
-
-            var source = ServerSources.TryGetValue(serverId, out var configuredSource)
-                ? configuredSource
-                : defaultSource;
-            context.Items[ResolvedClientIpKey] = GetClientIp(context, source);
-            await next(context);
+            context.Items[ResolvedClientIpKey] = GetClientIp(context, cell.Value);
+            return next(context);
         });
+    }
+
+    public static void SetResolvedClientIp(HttpContext context, string ip)
+    {
+        if (!string.IsNullOrWhiteSpace(ip))
+            context.Items[ResolvedClientIpKey] = ip;
     }
 
     public static string GetClientIp(HttpContext context)
@@ -115,11 +138,26 @@ public static class ClientIpHelper
 
     /// <summary>
     ///     双栈监听下 IPv4 客户端表现为 IPv4 映射地址（::ffff:1.2.3.4），
-    ///     必须还原为纯 IPv4，否则黑白名单/限流/归属地全部无法匹配。
+    ///     直接从末 4 字节格式化为 IPv4 字符串，避免 MapToIPv4() 的额外 IPAddress 对象分配。
     /// </summary>
     private static string Normalize(IPAddress address)
     {
-        return (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address).ToString();
+        if (!address.IsIPv4MappedToIPv6) return address.ToString();
+
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out var written) || written != 16)
+            return address.MapToIPv4().ToString();
+
+        Span<char> chars = stackalloc char[15];
+        var pos = 0;
+        for (var i = 12; i < 16; i++)
+        {
+            if (i > 12) chars[pos++] = '.';
+            bytes[i].TryFormat(chars[pos..], out var charsWritten);
+            pos += charsWritten;
+        }
+
+        return new string(chars[..pos]);
     }
 }
 

@@ -5,6 +5,7 @@ using FastGateway.Cluster;
 using FastGateway.Infrastructure;
 using FastGateway.Middleware;
 using FastGateway.Options;
+using FastGateway.Peer;
 using FastGateway.Risk;
 using FastGateway.Risk.Model;
 using FastGateway.Services;
@@ -97,6 +98,7 @@ public static class Program
         builder.Services.AddSingleton<ClusterStateService>();
         builder.Services.AddHostedService<ClusterNodeAgentService>();
         builder.Services.AddHostedService<ClusterRelayAgentService>();
+        builder.Services.AddHostedService<PeerWarmupBackgroundService>();
 
         var app = builder.Build();
 
@@ -119,6 +121,7 @@ public static class Program
 
             // 登录风控签名密钥：网关子应用启动前就绪，首次启动自动生成
             RiskSigningKey.Initialize(configService, scope.ServiceProvider.GetRequiredService<ClusterStateService>());
+            PeerAccelerationStore.Initialize(configService, scope.ServiceProvider.GetRequiredService<ClusterStateService>());
             RiskSettingsStore.Initialize(configService);
             RiskModelProviderStore.Initialize(configService);
             Gateway.OriginPolicyStore.Initialize(configService, builder.Configuration);

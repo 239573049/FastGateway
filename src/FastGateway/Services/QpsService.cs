@@ -10,60 +10,76 @@ namespace FastGateway.Services;
 
 public sealed class QpsItem
 {
+    // 64 字节缓存行填充：隔离高并发热写原子计数，避免多核伪共享导致缓存行乒乓
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct PaddedLong
+    {
+        [FieldOffset(0)]
+        public long Value;
+    }
+
+    private static readonly long WindowTicks = Stopwatch.Frequency * 3;
+    private static readonly double InvFrequency = 1.0 / Stopwatch.Frequency;
+
     private int _lastQps; // last calculated 3s average QPS
-    private long _totalRequests;
-    private long _successRequests;
-    private long _failedRequests;
+    private PaddedLong _totalRequests;
+    private PaddedLong _successRequests;
+    private PaddedLong _failedRequests;
 
     // 响应时间环形缓冲：容量 2 的幂，写入方仅一次 Interlocked + 数组写，
     // 替代 ConcurrentQueue 的节点分配与 O(n) Count 修剪
     private const int ResponseTimeCapacity = 1024;
     private readonly long[] _responseTimes = new long[ResponseTimeCapacity];
-    private long _responseTimeSequence;
+    private PaddedLong _responseTimeSequence;
 
     // 3s window tracking (lock-free)
-    private long _windowRequestCount; // requests accumulated in current window
-    private long _windowStartTicks = Stopwatch.GetTimestamp();
-    
+    private PaddedLong _windowRequestCount; // requests accumulated in current window
+    private PaddedLong _windowStartTicks = new() { Value = Stopwatch.GetTimestamp() };
+
     // 缓存最近 50 次 QPS 数据
     private readonly ConcurrentQueue<QpsHistoryItem> _qpsHistory = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void IncrementRequests()
     {
-        Interlocked.Increment(ref _totalRequests);
-        Interlocked.Increment(ref _windowRequestCount);
+        Interlocked.Increment(ref _totalRequests.Value);
+        Interlocked.Increment(ref _windowRequestCount.Value);
         TryCalculateWindowQps();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void TryCalculateWindowQps()
     {
-        // Read start ticks
-        var start = Volatile.Read(ref _windowStartTicks);
-        double elapsedSeconds = (Stopwatch.GetTimestamp() - start) / (double)Stopwatch.Frequency;
-        if (elapsedSeconds < 3.0) return;
+        // 纯整数快路径：3 秒窗口内不做任何浮点除法或双精度转换
+        var start = Volatile.Read(ref _windowStartTicks.Value);
+        if (Stopwatch.GetTimestamp() - start < WindowTicks) return;
 
-        // Re-evaluate with fresh timestamp
-        long nowTicks = Stopwatch.GetTimestamp();
-        start = Volatile.Read(ref _windowStartTicks);
-        elapsedSeconds = (nowTicks - start) / (double)Stopwatch.Frequency;
-        if (elapsedSeconds < 3.0) return;
+        RotateWindowSlow();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RotateWindowSlow()
+    {
+        var nowTicks = Stopwatch.GetTimestamp();
+        var start = Volatile.Read(ref _windowStartTicks.Value);
+        var delta = nowTicks - start;
+        if (delta < WindowTicks) return;
 
         // Attempt to rotate window atomically
-        if (Interlocked.CompareExchange(ref _windowStartTicks, nowTicks, start) == start)
+        if (Interlocked.CompareExchange(ref _windowStartTicks.Value, nowTicks, start) == start)
         {
-            long windowCount = Interlocked.Exchange(ref _windowRequestCount, 0);
+            var windowCount = Interlocked.Exchange(ref _windowRequestCount.Value, 0);
+            var elapsedSeconds = delta * InvFrequency;
             var calculatedQps = elapsedSeconds > 0 ? (int)(windowCount / elapsedSeconds) : 0;
-            _lastQps = calculatedQps;
-            
+            Volatile.Write(ref _lastQps, calculatedQps);
+
             // 添加到历史记录
             _qpsHistory.Enqueue(new QpsHistoryItem
             {
                 Time = DateTime.Now.ToString("HH:mm:ss"),
                 Qps = calculatedQps
             });
-            
+
             // 保持最近 50 条记录
             while (_qpsHistory.Count > 50)
             {
@@ -75,19 +91,19 @@ public sealed class QpsItem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void IncrementSuccessRequests()
     {
-        Interlocked.Increment(ref _successRequests);
+        Interlocked.Increment(ref _successRequests.Value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void IncrementFailedRequests()
     {
-        Interlocked.Increment(ref _failedRequests);
+        Interlocked.Increment(ref _failedRequests.Value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RecordResponseTime(long milliseconds)
     {
-        var seq = Interlocked.Increment(ref _responseTimeSequence) - 1;
+        var seq = Interlocked.Increment(ref _responseTimeSequence.Value) - 1;
         Volatile.Write(ref _responseTimes[seq & (ResponseTimeCapacity - 1)], milliseconds);
     }
 
@@ -103,28 +119,37 @@ public sealed class QpsItem
     {
         // Ensure we refresh if window elapsed without new requests
         TryCalculateWindowQps();
-        return _lastQps;
+        return Volatile.Read(ref _lastQps);
     }
 
     public (long total, long success, long failed) GetRequestCounts()
     {
-        return (_totalRequests, _successRequests, _failedRequests);
+        return (
+            Volatile.Read(ref _totalRequests.Value),
+            Volatile.Read(ref _successRequests.Value),
+            Volatile.Read(ref _failedRequests.Value));
     }
 
     public ResponseTimeStats GetResponseTimeStats()
     {
-        var count = (int)Math.Min(Interlocked.Read(ref _responseTimeSequence), ResponseTimeCapacity);
+        var count = (int)Math.Min(Volatile.Read(ref _responseTimeSequence.Value), ResponseTimeCapacity);
         if (count == 0)
         {
             return new ResponseTimeStats(0, 0, 0, 0, 0);
         }
 
-        // 读侧仅为仪表盘每 3 秒轮询，快照后排序，无需与写侧强一致
+        // 读侧仅为仪表盘每 3 秒轮询，快照时单趟累加均值避免额外 LINQ 遍历
         var times = new long[count];
-        for (var i = 0; i < count; i++) times[i] = Volatile.Read(ref _responseTimes[i]);
+        long sum = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var value = Volatile.Read(ref _responseTimes[i]);
+            times[i] = value;
+            sum += value;
+        }
 
         Array.Sort(times);
-        var avg = (long)times.Average();
+        var avg = sum / count;
         var min = times[0];
         var max = times[^1];
         var p95Index = (int)(times.Length * 0.95);

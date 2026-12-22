@@ -205,8 +205,22 @@ public sealed class RiskEngine
         var normalized = username.Trim().ToLowerInvariant();
         if (key == null || normalized.Length == 0) return null;
 
-        var hash = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(routeId + "\n" + normalized));
-        return $"{routeId}:{Convert.ToHexStringLower(hash.AsSpan(0, 12))}";
+        Span<byte> hash = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        var maxLen = Encoding.UTF8.GetMaxByteCount(routeId.Length) + 1 + Encoding.UTF8.GetMaxByteCount(normalized.Length);
+        if (maxLen <= 256)
+        {
+            Span<byte> input = stackalloc byte[maxLen];
+            var pos = Encoding.UTF8.GetBytes(routeId, input);
+            input[pos++] = (byte)'\n';
+            pos += Encoding.UTF8.GetBytes(normalized, input[pos..]);
+            HMACSHA256.HashData(key, input[..pos], hash);
+        }
+        else
+        {
+            HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(routeId + "\n" + normalized), hash);
+        }
+
+        return $"{routeId}:{Convert.ToHexStringLower(hash[..12])}";
     }
 
     /// <summary>
@@ -232,7 +246,7 @@ public sealed class RiskEngine
     {
         var now = Now;
         var score = 0;
-        var reasons = new List<string>(4);
+        List<string>? reasons = null;
 
         if (_ips.TryGetValue(ip, out var ipState))
         {
@@ -271,16 +285,21 @@ public sealed class RiskEngine
         if (accountKey != null && _tags.TryGetValue(AccountTagId(accountKey), out var accountTag) &&
             accountTag.ExpiresAtTicks > now && score < challengeThreshold)
         {
-            reasons.Add("账号正遭受分布式爆破");
+            (reasons ??= [with(capacity: 4)]).Add("账号正遭受分布式爆破");
             score = challengeThreshold;
         }
 
-        return new RiskAssessment(score, string.Join("；", reasons));
+        var reasonText = reasons is null
+            ? string.Empty
+            : reasons.Count == 1
+                ? reasons[0]
+                : string.Join("；", reasons);
+        return new RiskAssessment(score, reasonText);
 
         void Add(int points, string reason)
         {
             score += points;
-            reasons.Add(reason);
+            (reasons ??= [with(capacity: 4)]).Add(reason);
         }
     }
 
@@ -721,7 +740,8 @@ public sealed class RiskEngine
         }
     }
 
-    private abstract class ActivityState
+    /// <summary>C# 15 Closed Hierarchy：限定活跃状态子类集合（closed 隐式抽象），利于 JIT/AOT 去虚化。</summary>
+    private closed class ActivityState
     {
         private long _lastActivity;
 
@@ -770,28 +790,50 @@ public sealed class RiskEngine
         }
 
         /// <summary>
-        ///     窗口内相邻登录尝试间隔的中位数与标准差（毫秒）；脚本的间隔通常非常均匀
+        ///     窗口内相邻登录尝试间隔的中位数与标准差（毫秒）；使用栈上 Span 排序，零堆分配
         /// </summary>
         public (long? Median, long? Stddev) GetIntervalStats(long now, long windowTicks)
         {
-            long[] times;
+            Span<long> times = stackalloc long[MaxAttemptTimes];
+            var count = 0;
             lock (_sync)
             {
-                times = _attemptTimes.Where(x => x != 0 && now - x < windowTicks).Order().ToArray();
+                for (var i = 0; i < _attemptTimes.Length; i++)
+                {
+                    var t = _attemptTimes[i];
+                    if (t != 0 && now - t < windowTicks)
+                        times[count++] = t;
+                }
             }
 
-            if (times.Length < 3) return (null, null);
+            if (count < 3) return (null, null);
 
-            var intervals = new double[times.Length - 1];
-            for (var i = 1; i < times.Length; i++)
-                intervals[i - 1] = (times[i] - times[i - 1]) / (double)TimeSpan.TicksPerMillisecond;
+            var validTimes = times[..count];
+            validTimes.Sort();
 
-            var sorted = intervals.Order().ToArray();
-            var median = sorted.Length % 2 == 1
-                ? sorted[sorted.Length / 2]
-                : (sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2;
-            var mean = intervals.Average();
-            var stddev = Math.Sqrt(intervals.Average(x => (x - mean) * (x - mean)));
+            var intervalCount = count - 1;
+            Span<double> intervals = stackalloc double[intervalCount];
+            var sum = 0.0;
+            for (var i = 1; i < count; i++)
+            {
+                var ms = (validTimes[i] - validTimes[i - 1]) / (double)TimeSpan.TicksPerMillisecond;
+                intervals[i - 1] = ms;
+                sum += ms;
+            }
+
+            var mean = sum / intervalCount;
+            var varianceSum = 0.0;
+            for (var i = 0; i < intervalCount; i++)
+            {
+                var diff = intervals[i] - mean;
+                varianceSum += diff * diff;
+            }
+
+            intervals.Sort();
+            var median = intervalCount % 2 == 1
+                ? intervals[intervalCount / 2]
+                : (intervals[intervalCount / 2 - 1] + intervals[intervalCount / 2]) / 2.0;
+            var stddev = Math.Sqrt(varianceSum / intervalCount);
             return ((long)Math.Round(median), (long)Math.Round(stddev));
         }
     }

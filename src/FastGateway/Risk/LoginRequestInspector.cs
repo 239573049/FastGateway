@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using Core.Entities;
+using FastGateway.Infrastructure;
 using FastGateway.Risk.Model;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
@@ -15,14 +17,16 @@ public static class LoginRequestInspector
     /// <summary>只为读取用户名缓冲的请求体上限；登录表单远小于此，超出说明不是正常登录请求，直接跳过账号维度</summary>
     public const int MaxUsernameBodyBytes = 16 * 1024;
 
-    private static readonly string[] CliUserAgents = ["curl/", "wget/", "powershell", "httpie", "hydra"];
+    private static readonly SearchValues<string> CliUserAgents = SearchValues.Create(
+        ["curl/", "wget/", "powershell", "httpie", "hydra"],
+        StringComparison.OrdinalIgnoreCase);
 
-    private static readonly string[] LibraryUserAgents =
+    private static readonly SearchValues<string> LibraryUserAgents = SearchValues.Create(
     [
         "python-requests", "python-urllib", "python-httpx", "aiohttp", "go-http-client", "java/", "okhttp",
         "apache-httpclient", "node-fetch", "undici", "axios/", "libwww-perl", "httpclient", "postmanruntime",
         "insomnia", "scrapy"
-    ];
+    ], StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     ///     读取请求体中的用户名字段，读取后把流位置倒回开头，转发给上游的内容不变。任何异常都视为读不到用户名
@@ -38,13 +42,14 @@ public static class LoginRequestInspector
         if (!isJson && !isForm) return null;
 
         request.EnableBuffering();
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxUsernameBodyBytes + 1);
         try
         {
-            var buffer = new byte[MaxUsernameBodyBytes + 1];
+            var limit = MaxUsernameBodyBytes + 1;
             var length = 0;
             int read;
-            while (length < buffer.Length &&
-                   (read = await request.Body.ReadAsync(buffer.AsMemory(length), cancellationToken)) > 0)
+            while (length < limit &&
+                   (read = await request.Body.ReadAsync(buffer.AsMemory(length, limit - length), cancellationToken)) > 0)
                 length += read;
 
             if (length > MaxUsernameBodyBytes) return null;
@@ -58,6 +63,7 @@ public static class LoginRequestInspector
         }
         finally
         {
+            ArrayPool<byte>.Shared.Return(buffer);
             request.Body.Position = 0;
         }
     }
@@ -113,9 +119,16 @@ public static class LoginRequestInspector
     /// </summary>
     public static bool IsNonBrowser(IHeaderDictionary headers)
     {
-        return ClassifyClient(headers.UserAgent.ToString()) is ClientKinds.Empty or ClientKinds.CliTool
-                   or ClientKinds.ScriptLibrary ||
-               !headers.ContainsKey("Sec-Fetch-Mode") && !headers.ContainsKey(HeaderNames.AcceptLanguage);
+        return IsNonBrowser(
+            ClassifyClient(headers.UserAgent.FirstOrJoined()),
+            headers.ContainsKey("Sec-Fetch-Mode"),
+            headers.ContainsKey(HeaderNames.AcceptLanguage));
+    }
+
+    private static bool IsNonBrowser(string clientKind, bool secFetchPresent, bool acceptLanguagePresent)
+    {
+        return clientKind is ClientKinds.Empty or ClientKinds.CliTool or ClientKinds.ScriptLibrary ||
+               (!secFetchPresent && !acceptLanguagePresent);
     }
 
     /// <summary>
@@ -124,20 +137,18 @@ public static class LoginRequestInspector
     public static string ClassifyClient(string? userAgent)
     {
         if (string.IsNullOrWhiteSpace(userAgent)) return ClientKinds.Empty;
-        if (CliUserAgents.Any(x => userAgent.Contains(x, StringComparison.OrdinalIgnoreCase)))
-            return ClientKinds.CliTool;
-        if (LibraryUserAgents.Any(x => userAgent.Contains(x, StringComparison.OrdinalIgnoreCase)))
-            return ClientKinds.ScriptLibrary;
-        return userAgent.StartsWith("Mozilla/", StringComparison.Ordinal) ? ClientKinds.Browser : ClientKinds.Unknown;
+        var span = userAgent.AsSpan();
+        if (span.ContainsAny(CliUserAgents)) return ClientKinds.CliTool;
+        if (span.ContainsAny(LibraryUserAgents)) return ClientKinds.ScriptLibrary;
+        return span.StartsWith("Mozilla/", StringComparison.Ordinal) ? ClientKinds.Browser : ClientKinds.Unknown;
     }
 
     public static LoginSignals CaptureSignals(IHeaderDictionary headers)
     {
-        return new LoginSignals(
-            ClassifyClient(headers.UserAgent.ToString()),
-            headers.ContainsKey("Sec-Fetch-Mode"),
-            headers.ContainsKey(HeaderNames.AcceptLanguage),
-            IsNonBrowser(headers));
+        var clientKind = ClassifyClient(headers.UserAgent.FirstOrJoined());
+        var secFetch = headers.ContainsKey("Sec-Fetch-Mode");
+        var acceptLang = headers.ContainsKey(HeaderNames.AcceptLanguage);
+        return new LoginSignals(clientKind, secFetch, acceptLang, IsNonBrowser(clientKind, secFetch, acceptLang));
     }
 
     /// <summary>
@@ -147,10 +158,10 @@ public static class LoginRequestInspector
     {
         if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)) return false;
 
-        var mode = request.Headers["Sec-Fetch-Mode"].ToString();
-        if (mode.Length > 0) return string.Equals(mode, "navigate", StringComparison.OrdinalIgnoreCase);
+        var mode = request.Headers["Sec-Fetch-Mode"].FirstOrJoined();
+        if (!string.IsNullOrEmpty(mode)) return string.Equals(mode, "navigate", StringComparison.OrdinalIgnoreCase);
 
-        return request.Headers.Accept.ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase);
+        return request.Headers.Accept.ContainsIgnoreCase("text/html");
     }
 
     /// <summary>

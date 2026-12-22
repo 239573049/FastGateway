@@ -4,6 +4,7 @@ using Core.Entities;
 using FastGateway.Dto;
 using FastGateway.Infrastructure;
 using FastGateway.Middleware;
+using FastGateway.Peer;
 using FastGateway.Services;
 using FastGateway.Services.Statistics;
 using Yarp.ReverseProxy.Model;
@@ -31,25 +32,26 @@ public sealed class RiskGuardMiddleware
         _botProtection = botProtection;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         var request = context.Request;
         if (HttpMethods.IsOptions(request.Method) ||
             request.Path.StartsWithSegments(BotProtectionMiddleware.InternalPathPrefix,
                 StringComparison.OrdinalIgnoreCase))
-        {
-            await _next(context);
-            return;
-        }
+            return _next(context);
 
         var routeId = context.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.RouteId;
         var protection = routeId == null ? null : _engine.GetRouteProtection(routeId);
-        if (protection == null || BotProtectionMiddleware.IsTrustedRelay(context))
-        {
-            await _next(context);
-            return;
-        }
+        if (protection == null || BotProtectionMiddleware.IsTrustedRelay(context) ||
+            PeerProtocol.ShouldBypassMiddlewares(context))
+            return _next(context);
 
+        return InvokeProtectedAsync(context, routeId!, protection);
+    }
+
+    private async Task InvokeProtectedAsync(HttpContext context, string routeId, CompiledRiskProtection protection)
+    {
+        var request = context.Request;
         var ip = ClientIpHelper.GetClientIp(context);
         var host = request.Host.Host;
         var path = request.Path.Value ?? "/";

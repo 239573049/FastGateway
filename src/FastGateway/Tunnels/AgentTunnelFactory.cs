@@ -33,7 +33,7 @@ public partial class AgentTunnelFactory(ILogger<AgentTunnelFactory> logger)
                 cancellationToken, connection.DisposedToken);
             cancellationToken = linkedCts.Token;
 
-            var stopwatch = Stopwatch.StartNew();
+            var startTimestamp = Stopwatch.GetTimestamp();
             Log.LogTunnelCreating(logger, connection.ClientId, tunnelId);
             await connection.CreateHttpTunnelAsync(tunnelId, cancellationToken);
             var httpTunnel = await pendingTunnel.Source.Task.WaitAsync(cancellationToken);
@@ -50,9 +50,8 @@ public partial class AgentTunnelFactory(ILogger<AgentTunnelFactory> logger)
             if (!httpTunnel.BindConnection(connection))
                 throw new OperationCanceledException("控制连接已关闭");
 
-            stopwatch.Stop();
             Log.LogTunnelCreateSuccess(logger, connection.ClientId, httpTunnel.Protocol, tunnelId,
-                stopwatch.Elapsed, connection.HttpTunnelCount);
+                Stopwatch.GetElapsedTime(startTimestamp), connection.HttpTunnelCount);
             ownedTunnel = null;
             return httpTunnel;
         }

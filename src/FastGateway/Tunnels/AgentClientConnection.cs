@@ -119,13 +119,14 @@ public sealed partial class AgentClientConnection : IAsyncDisposable
         cancellationToken = linkedCts.Token;
 
         const int size = 64;
-        var tunnelIdLine = $"{tunnelId}\r\n";
-
         using var owner = MemoryPool<byte>.Shared.Rent(size);
-        var length = Encoding.ASCII.GetBytes(tunnelIdLine, owner.Memory.Span);
+        var span = owner.Memory.Span;
+        // 直接 UTF-8 格式化 Guid，避免 $"{tunnelId}\r\n" 字符串与 ASCII 编码分配
+        tunnelId.TryFormat(span, out var length);
+        span[length++] = (byte)'\r';
+        span[length++] = (byte)'\n';
 
-        var buffer = owner.Memory[..length];
-        await _stream.WriteAsync(buffer, cancellationToken);
+        await _stream.WriteAsync(owner.Memory[..length], cancellationToken);
     }
 
     public bool TryBindHttpTunnel(HttpTunnel tunnel)

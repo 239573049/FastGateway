@@ -49,6 +49,7 @@ public static class ServerService
                     EnableRequestFailover = x.EnableRequestFailover,
                     FailoverConnectTimeoutMs = x.FailoverConnectTimeoutMs,
                     FailoverBudgetMs = x.FailoverBudgetMs,
+                    FailoverMaxAttempts = x.FailoverMaxAttempts,
                     MaxConcurrentConnections = x.MaxConcurrentConnections,
                     MaxConcurrentUpgradedConnections = x.MaxConcurrentUpgradedConnections
                 }).ToList();

@@ -4,6 +4,7 @@ using FastGateway.Cluster;
 using FastGateway.Dto;
 using FastGateway.Options;
 using FastGateway.Infrastructure;
+using FastGateway.Peer;
 using FastGateway.Services;
 using Microsoft.AspNetCore.Http;
 using System.Diagnostics;
@@ -44,7 +45,7 @@ public sealed class ClusterRequestFailoverMiddleware
         _clientPool = clientPool;
     }
 
-    public async Task InvokeAsync(
+    public Task InvokeAsync(
         HttpContext context,
         ConfigurationService configurationService,
         IProxyStateLookup proxyStateLookup,
@@ -53,31 +54,31 @@ public sealed class ClusterRequestFailoverMiddleware
     {
         var table = GetRouteTable(configurationService);
         if (!table.Enabled || !ShouldHandleRequest(context))
-        {
-            await _next(context);
-            return;
-        }
+            return _next(context);
 
         var entry = table.Match(context.Request.Host.Host, context.Request.Path);
         if (entry is null)
-        {
-            await _next(context);
-            return;
-        }
+            return _next(context);
 
         if (!proxyStateLookup.TryGetCluster(entry.DomainName.Id, out var cluster) || cluster is null)
-        {
-            await _next(context);
-            return;
-        }
+            return _next(context);
 
         var candidates = GetCandidateDestinations(cluster);
-        if (candidates.Length <= 1)
-        {
-            await _next(context);
-            return;
-        }
+        if (candidates is null)
+            return _next(context);
 
+        return InvokeFailoverAsync(context, table, entry, cluster, candidates, httpForwarder, destinationHealthUpdater);
+    }
+
+    private async Task InvokeFailoverAsync(
+        HttpContext context,
+        FailoverRouteTable table,
+        FailoverEntry entry,
+        Yarp.ReverseProxy.Model.ClusterState cluster,
+        DestinationState[] candidates,
+        IHttpForwarder httpForwarder,
+        IDestinationHealthUpdater destinationHealthUpdater)
+    {
         GatewayResourceMetrics.FailoverRequest();
         Shuffle(candidates);
 
@@ -199,15 +200,8 @@ public sealed class ClusterRequestFailoverMiddleware
             return false;
         }
 
-        var accept = context.Request.Headers.Accept;
-        for (var i = 0; i < accept.Count; i++)
-        {
-            var value = accept[i];
-            if (value is not null && value.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
+        if (context.Request.Headers.Accept.ContainsIgnoreCase("text/event-stream"))
+            return false;
 
         return true;
     }
@@ -256,11 +250,13 @@ public sealed class ClusterRequestFailoverMiddleware
         return "/" + path.Trim().Trim('/');
     }
 
-    private static DestinationState[] GetCandidateDestinations(Yarp.ReverseProxy.Model.ClusterState cluster)
+    private static DestinationState[]? GetCandidateDestinations(Yarp.ReverseProxy.Model.ClusterState cluster)
     {
-        var destinations = cluster.Destinations.Values;
-        var result = new List<DestinationState>(cluster.Destinations.Count);
-        foreach (var destination in destinations)
+        var total = cluster.Destinations.Count;
+        if (total <= 1) return null;
+
+        List<DestinationState> result = [with(capacity: total)];
+        foreach (var destination in cluster.Destinations.Values)
         {
             if (GetEffectiveHealth(destination.Health) != DestinationHealth.Unhealthy)
             {
@@ -268,7 +264,7 @@ public sealed class ClusterRequestFailoverMiddleware
             }
         }
 
-        return result.ToArray();
+        return result.Count > 1 ? result.ToArray() : null;
     }
 
     private static DestinationHealth GetEffectiveHealth(DestinationHealthState healthState)
@@ -311,29 +307,7 @@ public sealed class ClusterRequestFailoverMiddleware
 
     private static void RemoveInternalRequestHeaders(HttpRequestHeaders proxyHeaders)
     {
-        proxyHeaders.Remove(ClusterRelay.RelayCountHeader);
-        proxyHeaders.Remove(ClusterRelay.RelayTokenHeader);
-
-        if (!proxyHeaders.TryGetValues("Cookie", out var cookieValues)) return;
-
-        var retainedCookies = new List<string>();
-        foreach (var cookieHeader in cookieValues)
-        {
-            foreach (var cookie in cookieHeader.Split(';'))
-            {
-                var separator = cookie.IndexOf('=');
-                var name = (separator >= 0 ? cookie[..separator] : cookie).Trim();
-                if (name.Length == 0 || string.Equals(name, BotProtectionService.ClearanceCookieName,
-                        StringComparison.Ordinal))
-                    continue;
-
-                retainedCookies.Add(cookie.Trim());
-            }
-        }
-
-        proxyHeaders.Remove("Cookie");
-        if (retainedCookies.Count > 0)
-            proxyHeaders.TryAddWithoutValidation("Cookie", string.Join("; ", retainedCookies));
+        HttpHotPathExtensions.RemoveInternalRequestHeaders(proxyHeaders);
     }
 
     private sealed class FailoverRouteTable
@@ -359,10 +333,11 @@ public sealed class ClusterRequestFailoverMiddleware
                 return CreateDisabled(version);
             }
 
-            var entries = new List<FailoverEntry>();
+            List<FailoverEntry> entries = [with(capacity: domainNames.Length)];
             foreach (var domainName in domainNames)
             {
-                if (domainName is not { Enable: true, ServiceType: ServiceType.ServiceCluster })
+                if (domainName is not { Enable: true, ServiceType: ServiceType.ServiceCluster } ||
+                    domainName.PeerAcceleration is { Enable: true })
                 {
                     continue;
                 }
@@ -485,6 +460,14 @@ public sealed class ClusterRequestFailoverMiddleware
             await base.TransformRequestAsync(httpContext, proxyRequest, destinationPrefix, cancellationToken);
             RemoveInternalRequestHeaders(proxyRequest.Headers);
 
+            if (PeerProtocol.GetIngressContext(httpContext) is { ClientIp: { Length: > 0 } peerClientIp })
+            {
+                proxyRequest.Headers.Remove("X-Forwarded-For");
+                proxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-For", peerClientIp);
+                proxyRequest.Headers.Remove("X-Real-IP");
+                proxyRequest.Headers.TryAddWithoutValidation("X-Real-IP", peerClientIp);
+            }
+
             var forwardPath = httpContext.Request.Path;
             if (routePath != "/" && httpContext.Request.Path.StartsWithSegments(routePath, out var remaining))
             {
@@ -511,8 +494,7 @@ public sealed class ClusterRequestFailoverMiddleware
                 return false;
             }
 
-            httpContext.Response.Headers.Remove("Server");
-            httpContext.Response.Headers["Server"] = "FastGateway";
+            httpContext.Response.Headers.Server = "FastGateway";
             httpContext.Response.Headers["X-FastGateway-Version"] = gatewayVersion;
             return true;
         }

@@ -100,6 +100,11 @@ public class ServerDto
     /// </summary>
     public int FailoverBudgetMs { get; set; } = 500;
 
+    /// <summary>
+    ///     单个请求故障转移最大尝试次数
+    /// </summary>
+    public int FailoverMaxAttempts { get; set; } = 3;
+
     public long? MaxConcurrentConnections { get; set; } = 4096;
 
     public long? MaxConcurrentUpgradedConnections { get; set; } = 1024;

@@ -19,12 +19,28 @@ public static class ProofOfWork
     public static bool Verify(string challenge, string? solution, int difficulty)
     {
         if (difficulty is < MinDifficulty or > MaxDifficulty ||
-            string.IsNullOrEmpty(solution) || solution.Length > MaxSolutionLength ||
-            !solution.All(char.IsAsciiDigit))
+            string.IsNullOrEmpty(solution) || solution.Length > MaxSolutionLength)
             return false;
 
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(challenge + ":" + solution), hash);
+        foreach (var ch in solution)
+            if (!char.IsAsciiDigit(ch))
+                return false;
+
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        var maxInputBytes = Encoding.UTF8.GetMaxByteCount(challenge.Length) + 1 + solution.Length;
+        if (maxInputBytes <= 256)
+        {
+            Span<byte> input = stackalloc byte[maxInputBytes];
+            var pos = Encoding.UTF8.GetBytes(challenge, input);
+            input[pos++] = (byte)':';
+            pos += Encoding.UTF8.GetBytes(solution, input[pos..]);
+            SHA256.HashData(input[..pos], hash);
+        }
+        else
+        {
+            SHA256.HashData(Encoding.UTF8.GetBytes(challenge + ":" + solution), hash);
+        }
+
         return LeadingZeroBits(hash) >= difficulty;
     }
 

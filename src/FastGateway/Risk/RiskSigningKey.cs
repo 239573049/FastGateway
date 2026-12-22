@@ -23,7 +23,8 @@ public static class RiskSigningKey
     public static bool IsProtectedSetting(string? key)
     {
         return string.Equals(key, SettingKey, StringComparison.Ordinal) ||
-               string.Equals(key, Model.RiskModelProviderStore.SettingKey, StringComparison.Ordinal);
+               string.Equals(key, Model.RiskModelProviderStore.SettingKey, StringComparison.Ordinal) ||
+               string.Equals(key, Peer.PeerAccelerationStore.SettingKey, StringComparison.Ordinal);
     }
 
     /// <summary>

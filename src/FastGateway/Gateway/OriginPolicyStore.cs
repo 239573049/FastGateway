@@ -14,7 +14,7 @@ public sealed class OriginPolicy
     {
         var values = origins.Select(value => value?.Trim() ?? "").ToArray();
         if (values.Length > 200) throw new ValidationException("最多允许 200 个来源");
-        var rules = new List<Rule>();
+        List<Rule> rules = [with(capacity: values.Length)];
         foreach (var value in values)
         {
             if (value.Length > 512 || !TryParseRule(value, out var rule))
@@ -29,13 +29,21 @@ public sealed class OriginPolicy
     public bool IsAllowed(string origin)
     {
         if (!TryParseUri(origin, out var uri)) return false;
-        return _rules.Any(rule =>
-            (rule.Scheme == null || rule.Scheme == uri.Scheme) &&
-            (rule.Port == null || rule.Port == uri.Port) &&
-            (rule.Wildcard
-                ? uri.Host.Length > rule.Host.Length + 1 &&
-                  uri.Host.EndsWith("." + rule.Host, StringComparison.OrdinalIgnoreCase)
-                : string.Equals(uri.Host, rule.Host, StringComparison.OrdinalIgnoreCase)));
+        var host = uri.Host;
+        var scheme = uri.Scheme;
+        var port = uri.Port;
+        foreach (var rule in _rules)
+        {
+            if (rule.Scheme is not null && rule.Scheme != scheme) continue;
+            if (rule.Port is not null && rule.Port != port) continue;
+            if (rule.Wildcard
+                    ? host.Length > rule.DotHost.Length &&
+                      host.EndsWith(rule.DotHost, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(host, rule.Host, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     private static bool TryParseRule(string value, out Rule? rule)
@@ -57,14 +65,18 @@ public sealed class OriginPolicy
             if (Uri.CheckHostName(host) != UriHostNameType.Dns || !host.Contains('.')) return false;
         }
 
-        rule = new Rule(bareWildcard ? null : uri.Scheme, host, bareWildcard ? null : uri.Port, wildcard);
+        rule = new Rule(bareWildcard ? null : uri.Scheme, host, wildcard ? "." + host : string.Empty,
+            bareWildcard ? null : uri.Port, wildcard);
         return true;
     }
 
     private static bool TryParseUri(string value, out Uri uri)
     {
         uri = null!;
-        if (string.IsNullOrEmpty(value) || value.Any(char.IsWhiteSpace) || value.Contains('\\')) return false;
+        if (string.IsNullOrEmpty(value) || value.Contains('\\')) return false;
+        foreach (var ch in value)
+            if (char.IsWhiteSpace(ch))
+                return false;
         var separator = value.IndexOf("://", StringComparison.Ordinal);
         if (separator <= 0 || value.AsSpan(separator + 3).IndexOfAny('/', '?', '#') >= 0) return false;
         if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) ||
@@ -74,7 +86,7 @@ public sealed class OriginPolicy
         return true;
     }
 
-    private sealed record Rule(string? Scheme, string Host, int? Port, bool Wildcard);
+    private sealed record Rule(string? Scheme, string Host, string DotHost, int? Port, bool Wildcard);
 }
 
 /// <summary>Loads the configured origins and publishes immutable snapshots on changes.</summary>
@@ -99,18 +111,20 @@ public static class OriginPolicyStore
     public static bool IsAllowed(string origin) => Volatile.Read(ref _current).IsAllowed(origin);
 
     public static IApplicationBuilder UseWebSocketOriginPolicy(this IApplicationBuilder app) =>
-        app.Use(async (context, next) =>
+        app.Use((context, next) =>
         {
-            if (context.WebSockets.IsWebSocketRequest &&
-                context.Request.Headers.TryGetValue("Origin", out var origin) &&
-                !string.IsNullOrEmpty(origin.ToString()) &&
-                (origin.Count != 1 || !IsAllowed(origin.ToString())))
+            // 非 WebSocket 请求同步尾调用直通，零异步开销
+            if (!context.WebSockets.IsWebSocketRequest) return next(context);
+
+            if (context.Request.Headers.TryGetValue("Origin", out var origin) &&
+                origin.Count > 0 &&
+                (origin.Count > 1 || (!string.IsNullOrEmpty(origin[0]) && !IsAllowed(origin[0]!))))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return;
+                return Task.CompletedTask;
             }
 
-            await next(context);
+            return next(context);
         });
 
     public static OriginSettingsResponse Get()

@@ -3,6 +3,7 @@ using System.Threading.RateLimiting;
 using Core.Entities;
 using FastGateway.Dto;
 using FastGateway.Infrastructure;
+using FastGateway.Peer;
 using FastGateway.Services.Statistics;
 
 namespace FastGateway.Services;
@@ -25,8 +26,12 @@ public static class RateLimitService
             foreach (var entry in entries) entry.Limiter.Dispose();
         });
 
-        app.Use(async (context, next) =>
+        // 同步尾调用：99.9% 未触发限流的请求直接返回 next(context)，零异步帧开销
+        app.Use((context, next) =>
         {
+            if (PeerProtocol.ShouldBypassMiddlewares(context))
+                return next(context);
+
             RateLimitEntry? rejected = null;
             string? ip = null;
 
@@ -45,28 +50,29 @@ public static class RateLimitService
                 break;
             }
 
-            if (rejected == null)
-            {
-                await next(context);
-                return;
-            }
-
-            context.Items[StatisticsCollector.BlockReasonKey] = (byte)BlockReason.RateLimit;
-            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-            context.Response.Headers.RetryAfter = rejected.RetryAfterSeconds;
-            context.Response.Headers["X-Rate-Limit-Limit"] = rejected.LimitText;
-            context.Response.ContentType = "application/json";
-            await context.Response.WriteAsJsonAsync(
-                ResultDto.CreateFailed("请求过于频繁,请稍后再试"),
-                AppJsonContext.Default.ResultDto);
+            return rejected is null
+                ? next(context)
+                : WriteRateLimitedAsync(context, rejected);
         });
 
         return app;
     }
 
+    private static Task WriteRateLimitedAsync(HttpContext context, RateLimitEntry rejected)
+    {
+        context.Items[StatisticsCollector.BlockReasonKey] = (byte)BlockReason.RateLimit;
+        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.Response.Headers.RetryAfter = rejected.RetryAfterSeconds;
+        context.Response.Headers["X-Rate-Limit-Limit"] = rejected.LimitText;
+        context.Response.ContentType = "application/json";
+        return context.Response.WriteAsJsonAsync(
+            ResultDto.CreateFailed("请求过于频繁,请稍后再试"),
+            AppJsonContext.Default.ResultDto);
+    }
+
     private static RateLimitEntry[] BuildEntries(List<RateLimit> rateLimits)
     {
-        var entries = new List<RateLimitEntry>(rateLimits.Count);
+        List<RateLimitEntry> entries = [with(capacity: rateLimits.Count)];
 
         foreach (var rule in rateLimits)
         {
@@ -101,13 +107,89 @@ public static class RateLimitService
         };
     }
 
+    /// <summary>
+    ///     C# 15 Closed Hierarchy：预编译路径匹配规则，编译期穷举并辅助 .NET 11 JIT/AOT 去虚化，
+    ///     避免每次请求对白名单规则反复扫描通配符与构造 PathString。
+    /// </summary>
+    private closed class PathPattern
+    {
+        public static PathPattern Compile(string raw)
+        {
+            var normalized = raw.Trim();
+            if (normalized.Length == 0 || normalized == "*")
+                return MatchAllPattern.Instance;
+
+            if (!normalized.StartsWith('/') && !normalized.StartsWith('*'))
+                normalized = "/" + normalized;
+
+            return normalized.Contains('*')
+                ? new WildcardPattern(normalized)
+                : new PrefixPattern(new PathString(normalized));
+        }
+
+        public bool Matches(PathString path) => this switch
+        {
+            MatchAllPattern => true,
+            PrefixPattern p => path.StartsWithSegments(p.Prefix, StringComparison.OrdinalIgnoreCase),
+            WildcardPattern w => WildcardMatch(path.Value ?? "/", w.Pattern)
+        };
+
+        private static bool WildcardMatch(ReadOnlySpan<char> input, ReadOnlySpan<char> pattern)
+        {
+            int i = 0, p = 0, star = -1, mark = 0;
+
+            while (i < input.Length)
+            {
+                if (p < pattern.Length && pattern[p] != '*' &&
+                    FoldCase(pattern[p]) == FoldCase(input[i]))
+                {
+                    i++;
+                    p++;
+                }
+                else if (p < pattern.Length && pattern[p] == '*')
+                {
+                    star = p++;
+                    mark = i;
+                }
+                else if (star >= 0)
+                {
+                    p = star + 1;
+                    i = ++mark;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            while (p < pattern.Length && pattern[p] == '*') p++;
+            return p == pattern.Length;
+        }
+
+        private static char FoldCase(char c) =>
+            (uint)(c - 'A') <= ('Z' - 'A') ? (char)(c | 0x20) : char.IsAscii(c) ? c : char.ToLowerInvariant(c);
+    }
+
+    private sealed class MatchAllPattern : PathPattern
+    {
+        public static readonly MatchAllPattern Instance = new();
+    }
+
+    private sealed class PrefixPattern(PathString prefix) : PathPattern
+    {
+        public PathString Prefix { get; } = prefix;
+    }
+
+    private sealed class WildcardPattern(string pattern) : PathPattern
+    {
+        public string Pattern { get; } = pattern;
+    }
+
     private sealed class RateLimitEntry
     {
         private string? _verb;
-        private PathString _pathPrefix;
-        private string _wildcardPattern = string.Empty;
-        private bool _matchAll;
-        private string[] _endpointWhitelist = [];
+        private PathPattern _target = MatchAllPattern.Instance;
+        private PathPattern[] _endpointWhitelist = [];
 
         public required PartitionedRateLimiter<string> Limiter { get; init; }
         public required IpPolicyMatcher IpWhitelist { get; init; }
@@ -137,9 +219,14 @@ public static class RateLimitService
             };
 
             entry.ParseEndpoint(rule.Endpoint);
-            entry._endpointWhitelist = rule.EndpointWhitelist is { Length: > 0 }
-                ? rule.EndpointWhitelist.Where(x => !string.IsNullOrWhiteSpace(x)).Select(NormalizePath).ToArray()
-                : [];
+            if (rule.EndpointWhitelist is { Length: > 0 })
+            {
+                List<PathPattern> patterns = [with(capacity: rule.EndpointWhitelist.Length)];
+                foreach (var item in rule.EndpointWhitelist)
+                    if (!string.IsNullOrWhiteSpace(item))
+                        patterns.Add(PathPattern.Compile(item));
+                entry._endpointWhitelist = patterns.ToArray();
+            }
 
             return entry;
         }
@@ -160,24 +247,7 @@ public static class RateLimitService
                 pattern = pattern[(colon + 1)..].Trim();
             }
 
-            if (pattern.Length == 0 || pattern == "*")
-            {
-                _matchAll = true;
-                return;
-            }
-
-            pattern = NormalizePath(pattern);
-
-            if (pattern.Contains('*'))
-                _wildcardPattern = pattern;
-            else
-                _pathPrefix = new PathString(pattern);
-        }
-
-        private static string NormalizePath(string path)
-        {
-            path = path.Trim();
-            return path.StartsWith('/') || path.StartsWith('*') ? path : "/" + path;
+            _target = PathPattern.Compile(pattern);
         }
 
         public bool Matches(string method, PathString path)
@@ -186,55 +256,10 @@ public static class RateLimitService
                 return false;
 
             foreach (var whitelisted in _endpointWhitelist)
-            {
-                if (whitelisted.Contains('*'))
-                {
-                    if (WildcardMatch(path.Value ?? "/", whitelisted)) return false;
-                }
-                else if (path.StartsWithSegments(whitelisted, StringComparison.OrdinalIgnoreCase))
-                {
+                if (whitelisted.Matches(path))
                     return false;
-                }
-            }
 
-            if (_matchAll) return true;
-            if (_wildcardPattern.Length > 0) return WildcardMatch(path.Value ?? "/", _wildcardPattern);
-            return path.StartsWithSegments(_pathPrefix, StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>
-        ///     迭代式通配符匹配（大小写不敏感，'*' 匹配任意长度）。
-        /// </summary>
-        private static bool WildcardMatch(ReadOnlySpan<char> input, ReadOnlySpan<char> pattern)
-        {
-            int i = 0, p = 0, star = -1, mark = 0;
-
-            while (i < input.Length)
-            {
-                if (p < pattern.Length && pattern[p] != '*' &&
-                    char.ToLowerInvariant(pattern[p]) == char.ToLowerInvariant(input[i]))
-                {
-                    i++;
-                    p++;
-                }
-                else if (p < pattern.Length && pattern[p] == '*')
-                {
-                    star = p++;
-                    mark = i;
-                }
-                else if (star >= 0)
-                {
-                    p = star + 1;
-                    i = ++mark;
-                }
-                else
-                {
-                    return false;
-                }
-            }
-
-            while (p < pattern.Length && pattern[p] == '*') p++;
-            return p == pattern.Length;
+            return _target.Matches(path);
         }
     }
 

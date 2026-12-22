@@ -4,6 +4,7 @@ using Core.Entities;
 using FastGateway.Cluster;
 using FastGateway.Dto;
 using FastGateway.Infrastructure;
+using FastGateway.Peer;
 using FastGateway.Services;
 using FastGateway.Services.Statistics;
 using Yarp.ReverseProxy.Model;
@@ -28,48 +29,38 @@ public sealed class BotProtectionMiddleware
         _botProtection = botProtection;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         if (ShouldBypass(context))
-        {
-            await _next(context);
-            return;
-        }
+            return _next(context);
 
-        var metadata = context.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.Metadata;
-        if (metadata == null ||
-            !metadata.TryGetValue(BotProtectionService.ProtectionMetadataKey, out var enabled) ||
-            !string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase))
-        {
-            await _next(context);
-            return;
-        }
+        var route = context.GetEndpoint()?.Metadata.GetMetadata<RouteModel>();
+        // C# 15 扩展索引器直接读取路由元数据
+        if (!string.Equals(route[BotProtectionService.ProtectionMetadataKey], "true",
+                StringComparison.OrdinalIgnoreCase))
+            return _next(context);
 
-        if (IsTrustedRelay(context))
-        {
-            await _next(context);
-            return;
-        }
+        if (IsTrustedRelay(context) || PeerProtocol.ShouldBypassMiddlewares(context))
+            return _next(context);
 
-        var routeId = GetMetadata(metadata, BotProtectionService.RouteIdMetadataKey);
-        var routePath = GetMetadata(metadata, BotProtectionService.RoutePathMetadataKey) ?? "/";
+        var routeId = route[BotProtectionService.RouteIdMetadataKey];
+        var routePath = route[BotProtectionService.RoutePathMetadataKey] ?? "/";
         if (string.IsNullOrWhiteSpace(routeId))
         {
             MarkBotChallenge(context);
-            await WriteResponseAsync(context, StatusCodes.Status503ServiceUnavailable,
+            return WriteResponseAsync(context, StatusCodes.Status503ServiceUnavailable,
                 new BotChallengeResponse
                 {
                     Success = false,
                     Message = "机器人保护配置无效",
                     ErrorCode = "bot_protection_misconfigured"
                 });
-            return;
         }
 
         if (!_botProtection.IsClearanceConfigured || !IsSecureRequest(context.Request))
         {
             MarkBotChallenge(context);
-            await WriteResponseAsync(context, StatusCodes.Status503ServiceUnavailable,
+            return WriteResponseAsync(context, StatusCodes.Status503ServiceUnavailable,
                 new BotChallengeResponse
                 {
                     Success = false,
@@ -78,7 +69,6 @@ public sealed class BotProtectionMiddleware
                         : "机器人保护需要 HTTPS",
                     ErrorCode = "bot_protection_unavailable"
                 });
-            return;
         }
 
         var clientIp = ClientIpHelper.GetClientIp(context);
@@ -89,8 +79,7 @@ public sealed class BotProtectionMiddleware
                 routePath,
                 clientIp))
         {
-            await _next(context);
-            return;
+            return _next(context);
         }
 
         var state = _botProtection.CreateChallengeState(
@@ -102,26 +91,24 @@ public sealed class BotProtectionMiddleware
         if (string.IsNullOrEmpty(state))
         {
             MarkBotChallenge(context);
-            await WriteResponseAsync(context, StatusCodes.Status503ServiceUnavailable,
+            return WriteResponseAsync(context, StatusCodes.Status503ServiceUnavailable,
                 new BotChallengeResponse
                 {
                     Success = false,
                     Message = "机器人保护服务未正确配置",
                     ErrorCode = "bot_protection_unavailable"
                 });
-            return;
         }
 
         var challengeUrl = BuildChallengeUrl(state);
         if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
         {
             MarkBotChallenge(context);
-            await BotProtectionMiddlewareExtensions.WriteChallengePageAsync(context, _botProtection, state);
-            return;
+            return BotProtectionMiddlewareExtensions.WriteChallengePageAsync(context, _botProtection, state);
         }
 
         MarkBotChallenge(context);
-        await WriteResponseAsync(context, StatusCodes.Status403Forbidden,
+        return WriteResponseAsync(context, StatusCodes.Status403Forbidden,
             new BotChallengeResponse
             {
                 Success = false,
@@ -149,17 +136,8 @@ public sealed class BotProtectionMiddleware
     internal static bool IsSecureRequest(HttpRequest request)
     {
         if (request.IsHttps) return true;
-        if (!request.Headers.TryGetValue("X-Forwarded-Proto", out var forwardedProto)) return false;
-
-        var value = forwardedProto.ToString();
-        var separatorIndex = value.IndexOf(',');
-        var proto = separatorIndex >= 0 ? value.AsSpan(0, separatorIndex) : value.AsSpan();
-        return proto.Trim().Equals("https", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? GetMetadata(IReadOnlyDictionary<string, string> metadata, string key)
-    {
-        return metadata.TryGetValue(key, out var value) ? value : null;
+        return request.Headers.TryGetValue("X-Forwarded-Proto", out var forwardedProto) &&
+               forwardedProto.FirstCommaSegmentEqualsIgnoreCase("https");
     }
 
     private static string GetReturnUrl(HttpContext context)
@@ -172,25 +150,18 @@ public sealed class BotProtectionMiddleware
         return $"{ChallengePath}?state={Uri.EscapeDataString(state)}";
     }
 
-    private static async Task WriteResponseAsync(HttpContext context, int statusCode, BotChallengeResponse payload)
+    private static Task WriteResponseAsync(HttpContext context, int statusCode, BotChallengeResponse payload)
     {
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json; charset=utf-8";
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers.Vary = "Cookie";
-        await context.Response.WriteAsJsonAsync(payload, AppJsonContext.Default.BotChallengeResponse);
+        return context.Response.WriteAsJsonAsync(payload, AppJsonContext.Default.BotChallengeResponse);
     }
 
     private static void MarkBotChallenge(HttpContext context)
     {
         context.Items[StatisticsCollector.BlockReasonKey] = (byte)BlockReason.BotChallenge;
-    }
-
-    private static string CreateNonce()
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        RandomNumberGenerator.Fill(bytes);
-        return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 }
 
@@ -436,10 +407,5 @@ public static class BotProtectionMiddlewareExtensions
         await context.Response.WriteAsync(html);
     }
 
-    private static string CreateNonce()
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        RandomNumberGenerator.Fill(bytes);
-        return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
+    private static string CreateNonce() => SignedToken.CreateNonce();
 }

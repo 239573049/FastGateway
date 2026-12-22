@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Net;
 using System.Net.Sockets;
@@ -31,9 +32,9 @@ public sealed class IpPolicyMatcher
 
     public static IpPolicyMatcher Build(IEnumerable<string> rules)
     {
-        var exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var ranges = new List<(uint Start, uint End)>();
-        var v6Networks = new List<V6Network>();
+        HashSet<string> exact = [with(StringComparer.OrdinalIgnoreCase)];
+        List<(uint Start, uint End)> ranges = [];
+        List<V6Network> v6Networks = [];
 
         foreach (var raw in rules)
         {
@@ -115,7 +116,7 @@ public sealed class IpPolicyMatcher
     private static (uint[] Starts, uint[] Ends) MergeRanges(List<(uint Start, uint End)> ranges)
     {
         ranges.Sort((a, b) => a.Start.CompareTo(b.Start));
-        var merged = new List<(uint Start, uint End)>(ranges.Count);
+        List<(uint Start, uint End)> merged = [with(capacity: ranges.Count)];
         foreach (var range in ranges)
         {
             // 重叠或首尾相邻（End + 1 == Start，注意 uint.MaxValue 溢出）都合并
@@ -148,7 +149,7 @@ public sealed class IpPolicyMatcher
 
         if (_rangeStarts.Length > 0 && TryParseIpv4(ip, out var value))
         {
-            var index = Array.BinarySearch(_rangeStarts, value);
+            var index = _rangeStarts.AsSpan().BinarySearch(value);
             if (index >= 0) return true;
 
             index = ~index - 1; // 最后一个 Start <= value 的区间
@@ -160,9 +161,13 @@ public sealed class IpPolicyMatcher
         {
             Span<byte> bytes = stackalloc byte[16];
             if (address.TryWriteBytes(bytes, out var written) && written == 16)
+            {
+                var hi = BinaryPrimitives.ReadUInt64BigEndian(bytes);
+                var lo = BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]);
                 foreach (var network in _v6Networks)
-                    if (network.Contains(bytes))
+                    if (network.Contains(hi, lo))
                         return true;
+            }
         }
 
         return false;
@@ -220,33 +225,32 @@ public sealed class IpPolicyMatcher
         return true;
     }
 
+    /// <summary>
+    ///     128 位 IPv6 网段：用两个 ulong 寄存器与预计算掩码替代 byte[16] 堆数组，
+    ///     热路径匹配退化为两次 64 位按位与比较，零堆引用与零循环。
+    /// </summary>
     private readonly struct V6Network
     {
-        private readonly byte[] _network = new byte[16];
-        private readonly int _prefix;
+        private readonly ulong _networkHi;
+        private readonly ulong _networkLo;
+        private readonly ulong _maskHi;
+        private readonly ulong _maskLo;
 
         public V6Network(IPAddress baseAddress, int prefix)
         {
-            _prefix = prefix;
-            baseAddress.TryWriteBytes(_network, out _);
+            Span<byte> bytes = stackalloc byte[16];
+            baseAddress.TryWriteBytes(bytes, out _);
 
-            // 归零主机位，允许非规范化的基址（如 fd00::1/64）
-            for (var bit = prefix; bit < 128; bit++)
-                _network[bit / 8] &= (byte)~(0x80 >> (bit % 8));
+            _maskHi = prefix == 0 ? 0UL : prefix >= 64 ? ulong.MaxValue : ulong.MaxValue << (64 - prefix);
+            _maskLo = prefix <= 64 ? 0UL : prefix >= 128 ? ulong.MaxValue : ulong.MaxValue << (128 - prefix);
+
+            _networkHi = BinaryPrimitives.ReadUInt64BigEndian(bytes) & _maskHi;
+            _networkLo = BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]) & _maskLo;
         }
 
-        public bool Contains(ReadOnlySpan<byte> addressBytes)
+        public bool Contains(ulong addressHi, ulong addressLo)
         {
-            var fullBytes = _prefix / 8;
-            for (var i = 0; i < fullBytes; i++)
-                if (addressBytes[i] != _network[i])
-                    return false;
-
-            var remainingBits = _prefix % 8;
-            if (remainingBits == 0) return true;
-
-            var mask = (byte)(0xFF << (8 - remainingBits));
-            return (addressBytes[fullBytes] & mask) == (_network[fullBytes] & mask);
+            return (addressHi & _maskHi) == _networkHi && (addressLo & _maskLo) == _networkLo;
         }
     }
 }

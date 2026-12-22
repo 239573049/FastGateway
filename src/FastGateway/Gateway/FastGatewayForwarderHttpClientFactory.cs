@@ -1,4 +1,5 @@
 ﻿using FastGateway.Options;
+using FastGateway.Peer;
 using FastGateway.Tunnels;
 using System.Diagnostics;
 using System.Net;
@@ -9,6 +10,7 @@ namespace FastGateway.Gateway;
 
 internal sealed class FastGatewayForwarderHttpClientFactory(
     TunnelClientFactory tunnelClientFactory,
+    PeerForwarderHttpClientFactory peerForwarderHttpClientFactory,
     StandardForwarderHttpClientFactory standardForwarderHttpClientFactory)
     : IForwarderHttpClientFactory
 {
@@ -18,10 +20,13 @@ internal sealed class FastGatewayForwarderHttpClientFactory(
     public HttpMessageInvoker CreateClient(ForwarderHttpClientContext context)
     {
         if (context.NewMetadata is not null &&
-            context.NewMetadata.TryGetValue(ClientModeMetadataKey, out var clientMode) &&
-            string.Equals(clientMode, TunnelClientMode, StringComparison.OrdinalIgnoreCase))
+            context.NewMetadata.TryGetValue(ClientModeMetadataKey, out var clientMode))
         {
-            return tunnelClientFactory.CreateClient(context);
+            if (string.Equals(clientMode, TunnelClientMode, StringComparison.OrdinalIgnoreCase))
+                return tunnelClientFactory.CreateClient(context);
+
+            if (string.Equals(clientMode, PeerProtocol.PeerClientMode, StringComparison.OrdinalIgnoreCase))
+                return peerForwarderHttpClientFactory.CreateClient(context);
         }
 
         return standardForwarderHttpClientFactory.CreateClient(context);

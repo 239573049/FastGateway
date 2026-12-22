@@ -97,6 +97,11 @@ public sealed class DomainName
     public string? AccessNodeId { get; set; }
 
     /// <summary>
+    /// 对端为 FastGateway 时的内置节点间加速协议（FG-Link）配置
+    /// </summary>
+    public PeerAccelerationConfig? PeerAcceleration { get; set; }
+
+    /// <summary>
     /// 静态文件或目录
     /// </summary>
     public string? Root { get; set; }

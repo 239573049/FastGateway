@@ -3,6 +3,7 @@ using Core.Entities;
 using FastGateway.Dto;
 using FastGateway.Infrastructure;
 using FastGateway.Gateway;
+using FastGateway.Peer;
 using FastGateway.Risk;
 using FastGateway.Services.Statistics;
 
@@ -33,6 +34,19 @@ public static class SettingService
                 return OriginPolicyStore.Get();
             })
             .WithDescription("恢复配置文件中的跨域来源").WithDisplayName("恢复跨域来源");
+
+        setting.MapGet("peer-acceleration", () => PeerAccelerationStore.GetSettingsDto())
+            .WithDescription("获取 FG-Link 节点间加速配置与遥测").WithDisplayName("获取节点加速配置");
+        setting.MapPut("peer-acceleration",
+                (ConfigurationService configService, UpdatePeerAccelerationSettingsRequest input) =>
+                    PeerAccelerationStore.SaveSecret(configService, input))
+            .WithDescription("更新或重置 FG-Link 节点间加速共享密钥").WithDisplayName("更新节点加速密钥");
+        setting.MapPost("peer-acceleration/probe",
+                (PeerProbeRequest input, CancellationToken ct) => PeerWarmupBackgroundService.ProbeAsync(input, ct))
+            .WithDescription("探测对端 FastGateway 加速链路与 HTTP/3/HTTP/2 实时延迟")
+            .WithDisplayName("探测节点加速链路");
+        setting.MapGet("peer-acceleration/metrics", () => PeerAccelerationTelemetry.GetSnapshot())
+            .WithDescription("获取 FG-Link 节点间加速实时遥测指标").WithDisplayName("获取节点加速指标");
 
         setting.MapGet(string.Empty,
                 async (SettingProvide settingProvide) => (await settingProvide.GetListAsync())

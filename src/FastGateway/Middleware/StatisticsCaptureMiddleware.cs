@@ -20,7 +20,7 @@ public sealed class StatisticsCaptureMiddleware
         _serverId = serverId;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         var path = context.Request.Path;
         if (path.StartsWithSegments("/internal/gateway", StringComparison.OrdinalIgnoreCase) ||
@@ -28,10 +28,14 @@ public sealed class StatisticsCaptureMiddleware
             path.StartsWithSegments(BotProtectionMiddleware.ChallengePath, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWithSegments(BotProtectionMiddleware.VerifyPath, StringComparison.OrdinalIgnoreCase))
         {
-            await _next(context);
-            return;
+            return _next(context);
         }
 
+        return InvokeTrackedAsync(context);
+    }
+
+    private async Task InvokeTrackedAsync(HttpContext context)
+    {
         var start = Stopwatch.GetTimestamp();
         GatewayResourceMetrics.HttpRequestOpened();
         try
@@ -66,8 +70,8 @@ public sealed class StatisticsCaptureMiddleware
                 Status = status,
                 ElapsedMs = elapsedMs,
                 Ip = ClientIpHelper.GetClientIp(context),
-                UserAgent = request.Headers.UserAgent.Count > 0 ? request.Headers.UserAgent.ToString() : null,
-                Referer = request.Headers.Referer.Count > 0 ? request.Headers.Referer.ToString() : null,
+                UserAgent = request.Headers.UserAgent.FirstOrJoined(),
+                Referer = request.Headers.Referer.FirstOrJoined(),
                 Blocked = blocked,
                 IsPage = blocked == 0 && IsPageView(request, status)
             });
@@ -79,14 +83,11 @@ public sealed class StatisticsCaptureMiddleware
     }
 
     /// <summary>
-    ///     Host 几乎总是已小写（DNS 大小写不敏感、浏览器规范化），仅在确有大写字母时才分配新串。
+    ///     Host 几乎总是已小写（DNS 大小写不敏感、浏览器规范化），SIMD 向量扫描仅在确有大写字母时才分配新串。
     /// </summary>
     private static string ToLowerFast(string host)
     {
-        foreach (var c in host)
-            if (char.IsAsciiLetterUpper(c))
-                return host.ToLowerInvariant();
-        return host;
+        return host.AsSpan().IndexOfAnyInRange('A', 'Z') < 0 ? host : host.ToLowerInvariant();
     }
 
     /// <summary>
@@ -97,7 +98,7 @@ public sealed class StatisticsCaptureMiddleware
         if (!HttpMethods.IsGet(request.Method) || status >= 400) return false;
 
         if (request.Headers.TryGetValue("Sec-Fetch-Dest", out var dest))
-            return string.Equals(dest.ToString(), "document", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(dest.FirstOrJoined(), "document", StringComparison.OrdinalIgnoreCase);
 
         var path = request.Path.Value;
         if (string.IsNullOrEmpty(path)) return true;
