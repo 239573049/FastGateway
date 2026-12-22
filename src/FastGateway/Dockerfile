@@ -45,8 +45,12 @@ RUN curl -sSL -O https://packages.microsoft.com/config/ubuntu/26.04/packages-mic
     && apt-get update \
     && apt-get install -y --no-install-recommends libmsquic \
     && mkdir -p /deps/lib \
-    # 动态解析 libmsquic 的实际 .so 路径（amd64/arm64 目录名不同），复制其全部 so 文件
-    && dpkg -L libmsquic | grep -E '\.so' | xargs -I{} cp -av {} /deps/lib/ \
+    # 动态解析 libmsquic（排除无用的 lttng 变体）及其运行依赖 libnuma1（chiseled 基础镜像不含 libnuma.so.1）
+    && dpkg -L libmsquic | grep -E '\.so' | grep -v '\.lttng\.' | xargs -I{} cp -av {} /deps/lib/ \
+    && dpkg -L libnuma1  | grep -E '\.so' | xargs -I{} cp -av {} /deps/lib/ \
+    && ln -sf libmsquic.so.2 /deps/lib/libmsquic.so \
+    && test -e /deps/lib/libmsquic.so.2 \
+    && test -e /deps/lib/libnuma.so.1 \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 # Native AOT 把 libe_sqlite3.so 放在 publish 目录；chiseled 动态加载器默认不搜 /app，
 # 复制到 /usr/lib（与 libmsquic 一起 COPY）避免仪表盘统计因找不到原生库而降级。
@@ -64,8 +68,8 @@ RUN (curl -sSL --retry 3 -o /deps/ip2region.xdb https://tokenfile.oss-cn-beijing
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled-extra AS final
 # chiseled 无法执行 ln/apt，改用 TZ 环境变量设置时区（镜像已内置 tzdata）
 ENV TZ=Asia/Shanghai
-# 兜底：若 libe_sqlite3.so 仍留在 /app，让动态加载器能找到
-ENV LD_LIBRARY_PATH=/app
+# chiseled 无 /etc/ld.so.cache：显式将 /app 与 /usr/lib 加入搜索路径，确保 libmsquic / libnuma / libe_sqlite3 稳定加载
+ENV LD_LIBRARY_PATH=/app:/usr/lib
 WORKDIR /app
 USER root
 EXPOSE 8080
