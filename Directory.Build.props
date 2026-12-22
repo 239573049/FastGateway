@@ -4,7 +4,9 @@
         <Company>Token</Company>
         <Product>Token FastGateway</Product>
         <Description>Token FastGateway 一个更方便的代理网关，监控流量，动态配置证书，支持h3,支持隧道等功能。</Description>
-        <Version>2.14.0</Version>
+        <Version>2.15.1</Version>
         <YarpVersion>2.3.0</YarpVersion>
+        <!-- .NET 11 Runtime Async：由 CLR/JIT/NativeAOT 原生托管异步挂起与恢复，消除状态机开销 -->
+        <Features>$(Features);runtime-async=on</Features>
     </PropertyGroup>
 </Project>

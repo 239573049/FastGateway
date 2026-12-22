@@ -198,10 +198,25 @@ jobs:
           done
 
       - name: Generate release notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name || github.event.inputs.version }}
         run: |
-          cat > release-notes.md << 'EOF'
-          ## Release ${{ github.ref_name || github.event.inputs.version }}
-
+          VERSION="${RELEASE_TAG#v}"
+          {
+            echo "## Release ${RELEASE_TAG}"
+            echo ""
+            if [[ -f CHANGELOG.md ]]; then
+              NOTES=$(awk -v ver="## [${VERSION}]" '
+                index($0, ver) == 1 { found=1; next }
+                found && /^## \[/ { exit }
+                found { print }
+              ' CHANGELOG.md)
+              if [[ -n "${NOTES// /}" ]]; then
+                echo "${NOTES}"
+                echo ""
+              fi
+            fi
+            cat << 'EOF'
           ### Downloads
 
           #### FastGateway
@@ -225,27 +240,28 @@ jobs:
           - x64 and ARM64 architecture support
           - TunnelClient: Single-file executable for optimal portability
           - FastGateway: Single-file executable with all dependencies included
-          
+
           ### Usage
-          
+
           #### TunnelClient
           ```bash
           # Linux/macOS
           ./tunnelclient
-          
+
           # Windows
           tunnelclient.exe
           ```
-          
+
           #### FastGateway
           ```bash
           # Linux/macOS
           ./fastgateway
-          
+
           # Windows
           fastgateway.exe
           ```
           EOF
+          } | sed 's/^          //' > release-notes.md
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

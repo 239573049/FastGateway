@@ -5,17 +5,40 @@
 
 ## [Unreleased]
 
+## [2.15.1] - 2026-12-22
+
+### 新增 Added
+
+- **前端控制台全量重写（Arc UI）**：
+  - 采用 Arc UI 开源组件库、`foundation.css` 语义 Token、CSS Modules 与 `motionTokensV2` 重写全部 17 个页面与全局外壳，移除 Ant Design、LobeHub UI、Tailwind CSS、Sonner、react-contexify 等旧版依赖（净减 548 个 npm 依赖包）。
+  - 新增 8 种 Arc 强调色切换（海蓝 / 中性灰 / 紫罗兰 / 翡翠绿 / 琥珀黄 / 暖橙 / 珊瑚红 / 玫瑰粉）、无闪烁浅色 / 深色 / 跟随系统主题切换、全局 `⌘K` 命令面板与 `G + 快捷键` 双键导航。
+  - **仪表盘**：新增实时运维状态条，展示实时 QPS、延迟（Avg / P95 / P99）、成功率、CPU / 内存、活跃连接（HTTP / WebSocket / TCP / UDP / 隧道）及运行时长；地理可视化排行改独立分栏，3D 地球数据轮询不再重置视角，支持全主题动态配色。
+  - **服务与域名路由**：新建与编辑合并为统一抽屉，开放集群上游权重配置、内联启停、字段级行内校验与标签页错误提示；详情页展示服务名称与监听端口，合并精简流量管线与健康检查视图。
+  - **安全中心**：限流策略补齐编辑 / 删除 / 行内启停完整 CRUD；访客详情改紧凑表格 + 详情抽屉（含 Jev 封禁证据与最近 20 条请求）；拦截日志新增 IP 与状态码筛选及一键封禁；登录风控按活跃标签 / 风控决策 / AI 模型评估分标签展示；访问控制补充地区选择器与删除确认。
+  - **证书、端口转发、隧道与集群**：证书 DNS-01 验证改 3 步引导流程、自定义证书接入 `FileDropzone`；端口转发补充协议/状态筛选与实时连接 KPI；隧道新增视图切换、一次性密钥防误关提醒与覆盖重置；集群补齐完整一键加入链接、配置版本落后提示及退出 / 移除 / 解散高危确认弹窗。
+  - **文件管理**：移除全部 `window.confirm()` 与右键依赖，改为 Arc 确认弹窗、上下文工具栏、键盘快捷键（`F2` / `Delete` / `Ctrl+C/X/V` / `Ctrl+S`）与文件属性抽屉。
+  - **系统设置与系统信息**：设置页按常规配置 / 登录安全 / AI 风控与威胁扫描 / 节点加速分标签组展示并保留切换草稿；系统信息新增一键复制 Markdown 诊断报告。
+- **节点间加速（FG-Link）与运行优化**：
+  - 新增路由级节点间加速协议（FG-Link）配置、链路探测（HTTP/3 & HTTP/2 RTT）、连接预热后台服务及系统设置页遥测面板。
+  - 升级 .NET 11 依赖至 `11.0.1` 并启用 `runtime-async=on`，优化网关统计、风控、限流、IP 匹配与请求转发链路。
+- **网关安全头配置**：
+  - 新增服务级 `FrameOptions`（默认 `SAMEORIGIN`，支持 `DENY` / `NONE`）与 `ReferrerPolicy`（默认 `no-referrer`，支持标准策略值 / `NONE`）配置；安全头改为「仅补齐、不覆盖」，上游已声明 `X-Frame-Options` 或 CSP `frame-ancestors` 时不再改写。
+
 ### 修复 Fixed
 
-- **网关（HTTPS 服务）**：`X-Frame-Options` 由硬编码 `DENY` 改为默认 `SAMEORIGIN`。`DENY` 连同源 iframe 一起禁止，会让依赖「父窗口驱动同源预览」的应用预览空白，并因拿到跨源空 frame 而持续抛 `SecurityError`。
-- **网关**：安全头改为「仅补齐、不覆盖」；上游已声明 `X-Frame-Options` 或 CSP `frame-ancestors` 时网关不再注入，避免反向代理改写源站自己的策略。
-- **网关**：新增服务级 `FrameOptions` 配置（`SAMEORIGIN` / `DENY` / `NONE`），管理界面「服务 → 功能设置」可选；旧配置文件缺该字段时默认 `SAMEORIGIN`。
-- **网关**：新增服务级 `ReferrerPolicy` 配置，可选标准策略值或 `NONE`（不注入），管理界面「服务 → 功能设置」可选；默认仍为 `no-referrer`，旧配置文件行为不变。依赖 Referer 的上游站点可改为 `strict-origin-when-cross-origin` 或 `NONE`。
+- **前端业务错误与契约修复**：
+  - 修复限流规则更新接口 `UpdateRateLimit` 误用 `POST`（应为 `PUT`）的问题。
+  - 修复后端 `ResultFilter` 对 `ValidationException` 返回 HTTP 200 `{ success: false }` 时，服务 / 路由 / 限流 / 黑白名单 / 隧道等操作静默报告成功的问题。
+  - 修复 `ServerDto` 漏传 `FailoverMaxAttempts` 导致编辑服务时重置故障转移重试次数的问题。
+  - 修复 `SystemResourceInfo` 字段名与后端 `SystemResourceDto` 不一致导致活跃连接计数为 0 的问题。
+  - 修复登录页 Cloudflare Turnstile 验证失败后未重置、滑块 `pointercancel` 误计失败以及未鉴权首屏发出 `Bearer null` 请求的问题。
+  - 修复证书列表排序自比较 Bug（`a.domain.localeCompare(b.domain)`）与风险预警重复计数问题。
+  - 修复安全态势环形图 3 类拦截原因仅传 2 色及缺失拦截原因代码 `8` 的问题。
+  - 修复访客详情页挂载时覆盖全局仪表盘时间范围及 `useUpload.retryTask` 在状态更新器内执行副作用的问题。
 
 ### 测试 Tests
 
-- 新增 `FrameOptionsTests`，覆盖默认值、大小写、非法值回退、禁用与上游策略优先。
-- 新增 `ReferrerPolicyTests`，覆盖默认值、大小写、非法值回退、禁用、上游策略优先、配置与集群 round-trip。
+- 新增 `FrameOptionsTests` 与 `ReferrerPolicyTests`，覆盖默认值、大小写、非法值回退、禁用、上游策略优先、配置与集群 round-trip。
 
 ## [2.15.0] - 2026-08-12
 
