@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [2.15.3] - 2026-12-22
+
+### 修复 Fixed
+
+- **FG-Link（Native AOT 出站 HTTP/3）**：在 `FastGateway.csproj` 显式启用 `<Http3Support>true</Http3Support>`，解决 .NET 10/11 Native AOT 默认将 `System.Net.SocketsHttpHandler.Http3Support` 设为 `false` 并裁剪出站 HTTP/3 客户端能力、导致节点加速探测 HTTP/3 时始终报错 `Requesting HTTP version 3.0 with version policy RequestVersionExact while unable to establish HTTP/3 connection.` 的问题。
+- **FG-Link 链路探测**：手动触发「探测加速链路」的 HTTP/3 探测改用独立短生命周期连接池，避免命中共享连接池 10 分钟 Alt-Svc 失败黑名单缓存；同时在探测报错中透出 `InnerException` 具体原因便于排障。
+
 ## [2.15.2] - 2026-12-22
 
 ### 修复 Fixed
