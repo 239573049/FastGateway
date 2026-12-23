@@ -22,6 +22,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Quic;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -374,6 +375,26 @@ public static class Gateway
 
             var builder = WebApplication.CreateBuilder();
 
+            builder.WebHost.UseSockets(sockets =>
+            {
+                sockets.NoDelay = true;
+                sockets.WaitForDataBeforeAllocatingBuffer = true;
+                sockets.MaxReadBufferSize = 2 * 1024 * 1024;
+                sockets.MaxWriteBufferSize = 2 * 1024 * 1024;
+                sockets.Backlog = 1024;
+            });
+
+            if (server.IsHttps && QuicListener.IsSupported)
+            {
+                builder.WebHost.UseQuic(quic =>
+                {
+                    quic.MaxBidirectionalStreamCount = 256;
+                    quic.MaxReadBufferSize = 2 * 1024 * 1024;
+                    quic.MaxWriteBufferSize = 2 * 1024 * 1024;
+                    quic.Backlog = 512;
+                });
+            }
+
             builder.WebHost.UseKestrel(options =>
             {
                 if (server.IsHttps)
@@ -423,6 +444,14 @@ public static class Gateway
                 kestrel.Limits.MaxConcurrentConnections = server.MaxConcurrentConnections;
                 kestrel.Limits.MaxConcurrentUpgradedConnections = server.MaxConcurrentUpgradedConnections;
                 kestrel.AddServerHeader = false;
+
+                // 跨洋长肥管道（LFN）对称调优：匹配出站 2MB 流窗口，解除单流上行瓶颈并防止 NAT 静默断连
+                kestrel.Limits.Http2.InitialStreamWindowSize = 2 * 1024 * 1024;
+                kestrel.Limits.Http2.InitialConnectionWindowSize = 8 * 1024 * 1024;
+                kestrel.Limits.Http2.MaxFrameSize = 64 * 1024;
+                kestrel.Limits.Http2.MaxStreamsPerConnection = 128;
+                kestrel.Limits.Http2.KeepAlivePingDelay = TimeSpan.FromSeconds(20);
+                kestrel.Limits.Http2.KeepAlivePingTimeout = TimeSpan.FromSeconds(5);
             }));
 
             builder.Services

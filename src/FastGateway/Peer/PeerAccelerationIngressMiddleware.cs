@@ -15,11 +15,21 @@ namespace FastGateway.Peer;
 /// </summary>
 public sealed class PeerAccelerationIngressMiddleware
 {
+    private static readonly byte[] PingBurstPayload = CreatePingBurstPayload();
+
     private readonly RequestDelegate _next;
 
     public PeerAccelerationIngressMiddleware(RequestDelegate next)
     {
         _next = next;
+    }
+
+    private static byte[] CreatePingBurstPayload()
+    {
+        var buffer = new byte[PeerProtocol.MaxPingBurstBytes];
+        for (var i = 0; i < buffer.Length; i++)
+            buffer[i] = (byte)(i * 31 + 17);
+        return buffer;
     }
 
     public Task InvokeAsync(HttpContext context)
@@ -79,6 +89,18 @@ public sealed class PeerAccelerationIngressMiddleware
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers[PeerProtocol.PeerVersionHeader] = PeerProtocol.ProtocolVersion;
         context.Response.Headers[PeerProtocol.PeerTransportHeader] = context.Request.Protocol;
+
+        // 可选突发吞吐探测：/?bytes=N（1..65536），使用预分配静态缓冲零分配写出，向后兼容旧节点
+        if (context.Request.Query.TryGetValue("bytes", out var bytesRaw) &&
+            int.TryParse(bytesRaw.FirstOrJoined(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var requestedBytes) &&
+            requestedBytes > 0)
+        {
+            var burstLen = Math.Min(requestedBytes, PeerProtocol.MaxPingBurstBytes);
+            context.Response.ContentType = "application/octet-stream";
+            context.Response.ContentLength = burstLen;
+            return context.Response.Body.WriteAsync(PingBurstPayload.AsMemory(0, burstLen), context.RequestAborted).AsTask();
+        }
+
         context.Response.ContentLength = 0;
         return Task.CompletedTask;
     }

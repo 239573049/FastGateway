@@ -44,6 +44,7 @@ public static class PeerProtocol
 {
     public const string ProtocolVersion = "fg-link/1";
     public const string PingPath = "/__fastgateway/peer/v1/ping";
+    public const int MaxPingBurstBytes = 65_536;
 
     public const string ProtoHeader = "X-FG-Peer-Proto";
     public const string AuthHeader = "X-FG-Peer-Auth";

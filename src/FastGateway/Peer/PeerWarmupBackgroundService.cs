@@ -17,11 +17,16 @@ public sealed class PeerWarmupBackgroundService(
     ConfigurationService configurationService,
     ILogger<PeerWarmupBackgroundService> logger) : BackgroundService
 {
-    private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(20);
+    // 15s 周期位于常见运营商 15~30s UDP NAT 映射超时窗口内，同时开销极低
+    private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan BurstProbeTimeout = TimeSpan.FromSeconds(5);
+    private const int BurstProbeBytes = 32 * 1024;
+    private const int BurstProbeEveryRounds = 8;
 
     private readonly SemaphoreSlim _wakeSignal = new(0, 1);
     private volatile bool _dirty = true;
+    private long _probeRound;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -98,9 +103,10 @@ public sealed class PeerWarmupBackgroundService(
         var targets = CollectTargets(configurationService);
         if (targets.Count == 0) return false;
 
+        var round = Interlocked.Increment(ref _probeRound);
         List<Task> tasks = [with(capacity: targets.Count)];
         foreach (var target in targets)
-            tasks.Add(ProbeTargetAsync(target, warmupPass, ct));
+            tasks.Add(ProbeTargetAsync(target, warmupPass, round, ct));
 
         await Task.WhenAll(tasks);
         return true;
@@ -147,7 +153,7 @@ public sealed class PeerWarmupBackgroundService(
         }
     }
 
-    private static async Task ProbeTargetAsync(WarmTarget target, bool warmupPass, CancellationToken ct)
+    private static async Task ProbeTargetAsync(WarmTarget target, bool warmupPass, long round, CancellationToken ct)
     {
         var key = PeerAccelerationStore.ResolveOutboundKey(target.Secret);
         if (key.Length == 0) return;
@@ -157,23 +163,23 @@ public sealed class PeerWarmupBackgroundService(
                          target.Transport != PeerTransportMode.Http2KeepAlive;
         var probeH2 = target.Transport != PeerTransportMode.Http3Only;
 
-        // 冷却期内跳过周期 H3 探测，避免在 UDP 阻塞机房每 20s 浪费 4s 超时；冷却到期或配置重载时恢复探测
+        // 冷却期内跳过周期 H3 探测，避免在 UDP 阻塞机房每 15s 浪费超时；冷却到期或配置重载时恢复探测
         var shouldProbeH3 = supportsH3 && (warmupPass || !state.IsInH3Cooldown);
+        var h2LaneCount = PeerForwarderHttpClientFactory.ResolveActiveH2LaneCount(target.WarmConnections);
 
-        // 并行探测 H3 与 H2，避免 UDP 阻塞时串行拖慢 H2 连接预热
+        // 并行探测 H3 与多分片 H2，避免 UDP 阻塞时串行拖慢 H2 连接预热
         Task? h3Task = null;
         Task? h2Task = null;
 
         if (shouldProbeH3)
         {
             var count = warmupPass ? Math.Max(1, target.WarmConnections) : 1;
-            h3Task = WarmTransportAsync(target.PingUri, key, useHttp3: true, count, state, ct);
+            h3Task = WarmH3TransportAsync(target.PingUri, key, count, warmupPass, state, ct);
         }
 
         if (probeH2)
         {
-            var count = warmupPass && !shouldProbeH3 ? Math.Max(1, target.WarmConnections) : 1;
-            h2Task = WarmTransportAsync(target.PingUri, key, useHttp3: false, count, state, ct);
+            h2Task = WarmH2LanesAsync(target.PingUri, key, h2LaneCount, warmupPass, round, state, ct);
         }
 
         if (h3Task is not null && h2Task is not null)
@@ -182,35 +188,107 @@ public sealed class PeerWarmupBackgroundService(
             await h3Task;
         else if (h2Task is not null)
             await h2Task;
+
+        // 低频（启动预热后或每 8 轮 ≈ 2 分钟）在 H3 与 H2 均可用时并行做 32KB 突发测速，识别运营商 UDP 大流量限速
+        if (shouldProbeH3 &&
+            probeH2 &&
+            (warmupPass || round % BurstProbeEveryRounds == 0) &&
+            !state.IsInH3Cooldown &&
+            !state.IsH3CircuitOpen &&
+            !double.IsNaN(state.EwmaH3RttMs) &&
+            !double.IsNaN(state.EwmaH2RttMs))
+        {
+            var h3Burst = ProbeBurstAsync(
+                PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(enableHttp3: true),
+                target.PingUri,
+                key,
+                useHttp3: true,
+                state,
+                ct);
+            var h2Burst = ProbeBurstAsync(
+                PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(enableHttp3: false, laneIndex: (int)(round % h2LaneCount)),
+                target.PingUri,
+                key,
+                useHttp3: false,
+                state,
+                ct);
+            await Task.WhenAll(h3Burst, h2Burst);
+        }
     }
 
-    private static async Task WarmTransportAsync(
+    private static async Task WarmH3TransportAsync(
         Uri pingUri,
         byte[] key,
-        bool useHttp3,
         int concurrency,
+        bool warmupPass,
         PeerEndpointState state,
         CancellationToken ct)
     {
-        var invoker = PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(enableHttp3: useHttp3);
-        if (concurrency <= 1)
+        var invoker = PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(enableHttp3: true);
+        var needsWarmupBeforeMeasure = warmupPass || double.IsNaN(state.EwmaH3RttMs) || state.IsH3CircuitOpen;
+
+        if (needsWarmupBeforeMeasure)
         {
-            await SendSinglePingAsync(invoker, pingUri, key, useHttp3, state, ct);
-            return;
+            // 先预热连接再复用热连接测一次稳态 RTT，避免首包 DNS/QUIC/TLS 握手耗时污染基线
+            bool anySucceeded;
+            if (concurrency <= 1)
+            {
+                anySucceeded = await SendSinglePingAsync(invoker, pingUri, key, useHttp3: true, state, recordRtt: false, ct);
+            }
+            else
+            {
+                List<Task<bool>> tasks = [with(capacity: concurrency)];
+                for (var i = 0; i < concurrency; i++)
+                    tasks.Add(SendSinglePingAsync(invoker, pingUri, key, useHttp3: true, state, recordRtt: false, ct));
+                var results = await Task.WhenAll(tasks);
+                anySucceeded = results.Any(static ok => ok);
+            }
+
+            if (!anySucceeded)
+                return;
         }
 
-        List<Task> tasks = [with(capacity: concurrency)];
-        for (var i = 0; i < concurrency; i++)
-            tasks.Add(SendSinglePingAsync(invoker, pingUri, key, useHttp3, state, ct));
-        await Task.WhenAll(tasks);
+        await SendSinglePingAsync(invoker, pingUri, key, useHttp3: true, state, recordRtt: true, ct);
     }
 
-    private static async Task SendSinglePingAsync(
+    private static async Task WarmH2LanesAsync(
+        Uri pingUri,
+        byte[] key,
+        int laneCount,
+        bool warmupPass,
+        long round,
+        PeerEndpointState state,
+        CancellationToken ct)
+    {
+        var needsWarmupBeforeMeasure = warmupPass || double.IsNaN(state.EwmaH2RttMs);
+        if (needsWarmupBeforeMeasure)
+        {
+            // 按物理分片逐条预热，确保建立 laneCount 条独立保活 TCP+H2 连接而非全部挤在单连接上
+            List<Task<bool>> tasks = [with(capacity: laneCount)];
+            for (var i = 0; i < laneCount; i++)
+            {
+                var laneInvoker = PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(enableHttp3: false, laneIndex: i);
+                tasks.Add(SendSinglePingAsync(laneInvoker, pingUri, key, useHttp3: false, state, recordRtt: false, ct));
+            }
+
+            var results = await Task.WhenAll(tasks);
+            if (!results.Any(static ok => ok))
+                return;
+        }
+
+        // 周期轮询各分片测一次稳态 RTT，兼顾全分片连接保活与低探针开销
+        var measureLane = (int)(round % laneCount);
+        var invoker = PeerForwarderHttpClientFactory.CreateSharedProbeInvoker(enableHttp3: false, laneIndex: measureLane);
+        await SendSinglePingAsync(invoker, pingUri, key, useHttp3: false, state, recordRtt: true, ct);
+    }
+
+    private static async Task<bool> SendSinglePingAsync(
         HttpMessageInvoker invoker,
         Uri pingUri,
         byte[] key,
         bool useHttp3,
         PeerEndpointState state,
+        bool recordRtt,
         CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -221,19 +299,85 @@ public sealed class PeerWarmupBackgroundService(
         try
         {
             using var response = await invoker.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
-            if (response.IsSuccessStatusCode)
+            if (!response.IsSuccessStatusCode ||
+                (useHttp3 && response.Version.Major < 3) ||
+                !response.Headers.TryGetValues(PeerProtocol.PeerVersionHeader, out var values) ||
+                !values.Any(static v => string.Equals(v, PeerProtocol.ProtocolVersion, StringComparison.Ordinal)))
+            {
+                state.RecordTransportFailure(useHttp3, isProbe: true);
+                return false;
+            }
+
+            if (recordRtt)
             {
                 var elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                state.RecordRequestOutcome(response.Version, elapsedMs, isProbe: true);
+                state.RecordProbeOutcome(response.Version, elapsedMs);
             }
-            else
-            {
-                state.RecordTransportFailure(useHttp3);
-            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
-            state.RecordTransportFailure(useHttp3);
+            state.RecordTransportFailure(useHttp3, isProbe: true);
+            return false;
+        }
+    }
+
+    private static async Task ProbeBurstAsync(
+        HttpMessageInvoker invoker,
+        Uri pingUri,
+        byte[] key,
+        bool useHttp3,
+        PeerEndpointState state,
+        CancellationToken ct)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(BurstProbeTimeout);
+
+        var burstUri = new Uri($"{pingUri}?bytes={BurstProbeBytes}");
+        using var request = CreateSignedPingRequest(burstUri, key, useHttp3);
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            using var response = await invoker.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode || (useHttp3 && response.Version.Major < 3))
+                return;
+
+            // 旧版对端节点忽略 ?bytes 参数并返回 0 字节，仅当对端完整返回突发负载时才计入吞吐对比
+            await using var bodyStream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(16 * 1024);
+            var totalRead = 0;
+            try
+            {
+                while (true)
+                {
+                    var n = await bodyStream.ReadAsync(buf.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+                    if (n <= 0) break;
+                    totalRead += n;
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(buf);
+            }
+
+            if (totalRead >= BurstProbeBytes)
+            {
+                var elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                state.RecordBurstProbeOutcome(response.Version, elapsedMs);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // 突发测速仅作辅助吞吐评估，异常不触发硬熔断
         }
     }
 
@@ -301,9 +445,9 @@ public sealed class PeerWarmupBackgroundService(
         {
             var state = PeerAccelerationTelemetry.GetOrCreate(pingUri);
             if (h3.Available && h3.RttMs.HasValue)
-                state.RecordRequestOutcome(HttpVersion.Version30, h3.RttMs.Value, isProbe: true);
+                state.RecordProbeOutcome(HttpVersion.Version30, h3.RttMs.Value);
             if (h2.Available && h2.RttMs.HasValue)
-                state.RecordRequestOutcome(HttpVersion.Version20, h2.RttMs.Value, isProbe: true);
+                state.RecordProbeOutcome(HttpVersion.Version20, h2.RttMs.Value);
 
             result.Message = $"握手成功，推荐传输层：{result.RecommendedTransport}";
         }

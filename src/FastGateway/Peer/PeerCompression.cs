@@ -107,12 +107,71 @@ public static class PeerCompression
 }
 
 /// <summary>
+///     追踪请求体是否已开始读取，用于在 QUIC 建连前失败（0 字节消费）时安全回退 H2 重放非幂等请求。
+/// </summary>
+internal interface IFallbackTrackableContent
+{
+    bool HasStartedReading { get; }
+}
+
+/// <summary>
+///     零缓冲读取追踪包装器：透传原始请求体与 Content-Length，仅标记是否已开始读取流。
+/// </summary>
+internal sealed class ReadTrackingHttpContent : HttpContent, IFallbackTrackableContent
+{
+    private readonly HttpContent _inner;
+    private readonly long? _contentLength;
+    private int _startedReading;
+
+    public ReadTrackingHttpContent(HttpContent inner)
+    {
+        _inner = inner;
+        _contentLength = inner.Headers.ContentLength;
+        foreach (var header in inner.Headers)
+            Headers.TryAddWithoutValidation(header.Key, header.Value);
+    }
+
+    public bool HasStartedReading => Volatile.Read(ref _startedReading) != 0;
+
+    protected override bool TryComputeLength(out long length)
+    {
+        if (_contentLength.HasValue)
+        {
+            length = _contentLength.Value;
+            return true;
+        }
+
+        length = -1;
+        return false;
+    }
+
+    protected override Task SerializeToStreamAsync(
+        Stream stream,
+        TransportContext? context,
+        CancellationToken cancellationToken)
+    {
+        Volatile.Write(ref _startedReading, 1);
+        return _inner.CopyToAsync(stream, context, cancellationToken);
+    }
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        => SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>
 ///     零整包缓冲的流式 Brotli 请求体包装器（香港 → 美国）。
 /// </summary>
-internal sealed class BrotliCompressingHttpContent : HttpContent
+internal sealed class BrotliCompressingHttpContent : HttpContent, IFallbackTrackableContent
 {
     private readonly HttpContent _inner;
     private readonly PeerEndpointState? _telemetry;
+    private int _startedReading;
 
     public BrotliCompressingHttpContent(HttpContent inner, PeerEndpointState? telemetry)
     {
@@ -127,6 +186,8 @@ internal sealed class BrotliCompressingHttpContent : HttpContent
         }
     }
 
+    public bool HasStartedReading => Volatile.Read(ref _startedReading) != 0;
+
     protected override bool TryComputeLength(out long length)
     {
         length = -1;
@@ -138,6 +199,7 @@ internal sealed class BrotliCompressingHttpContent : HttpContent
         TransportContext? context,
         CancellationToken cancellationToken)
     {
+        Volatile.Write(ref _startedReading, 1);
         await using var countingOut = new CountingWriteStream(stream);
         await using var brotli = new BrotliStream(countingOut, CompressionLevel.Fastest, leaveOpen: true);
         await using var countingIn = new CountingWriteStream(brotli);

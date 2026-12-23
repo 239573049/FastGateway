@@ -186,37 +186,199 @@ public sealed class PeerAccelerationTests
 
         // 对端仅响应 HTTP/2 时，遥测应如实展示 HTTP/2 而非误报 HTTP/3
         var h2OnlyHttps = new PeerEndpointState("https://us-h2-only.example.com", supportsHttps: true);
-        h2OnlyHttps.RecordRequestOutcome(HttpVersion.Version20, 120);
+        h2OnlyHttps.RecordRequestSuccess(HttpVersion.Version20);
         Assert.Equal("HTTP/2", h2OnlyHttps.ToDto().ActiveTransport);
+        Assert.Null(h2OnlyHttps.ToDto().Http2RttMs);
 
         if (QuicConnection.IsSupported)
         {
             // 初始默认优先 HTTP/3
             Assert.IsType<PeerEndpointState.Http3Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
 
-            // H3 延迟显著劣化（260ms vs H2 140ms）时自动切保活 H2
-            httpsState.RecordRequestOutcome(HttpVersion.Version20, 140);
-            httpsState.RecordRequestOutcome(HttpVersion.Version30, 260);
+            // 真实业务请求成功不应污染纯网络 RTT 样本，也不应触发误降级
+            httpsState.RecordProbeOutcome(HttpVersion.Version20, 140);
+            httpsState.RecordProbeOutcome(HttpVersion.Version30, 145);
+            for (var i = 0; i < 10; i++)
+                httpsState.RecordRequestSuccess(HttpVersion.Version30);
+            Assert.Equal(145, httpsState.EwmaH3RttMs);
+            Assert.Equal(10, httpsState.ToDto().Http3Requests);
+            Assert.IsType<PeerEndpointState.Http3Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+            // H3 纯探针延迟显著劣化（EWMA 超过 140 * 1.35 + 15 = 204ms）时自动切保活 H2
+            for (var i = 0; i < 6; i++)
+                httpsState.RecordProbeOutcome(HttpVersion.Version30, 280);
+            Assert.True(httpsState.IsH3DegradedByRtt);
             Assert.IsType<PeerEndpointState.Http2Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
 
-            // H3 恢复更快时重新切回 HTTP/3
+            // 滞回区间内（高于恢复阈值 140 * 1.15 + 5 = 166ms 但低于劣化阈值 204ms）保持 H2，避免临界抖动乒乓
+            while (httpsState.EwmaH3RttMs > 190)
+                httpsState.RecordProbeOutcome(HttpVersion.Version30, 175);
+            Assert.True(httpsState.EwmaH3RttMs > 166 && httpsState.EwmaH3RttMs < 204);
+            Assert.True(httpsState.IsH3DegradedByRtt);
+            Assert.IsType<PeerEndpointState.Http2Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+            // H3 稳定恢复到恢复阈值以下时重新切回 HTTP/3
             for (var i = 0; i < 8; i++)
-                httpsState.RecordRequestOutcome(HttpVersion.Version30, 130);
+                httpsState.RecordProbeOutcome(HttpVersion.Version30, 130);
+            Assert.False(httpsState.IsH3DegradedByRtt);
             Assert.IsType<PeerEndpointState.Http3Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
             Assert.Equal("HTTP/3 (QUIC)", httpsState.ToDto().ActiveTransport);
 
-            // H3 连续失败 3 次进入冷却回退 H2
+            // H3 连续失败 3 次进入冷却与熔断回退 H2
             httpsState.RecordTransportFailure(wasHttp3: true);
             httpsState.RecordTransportFailure(wasHttp3: true);
             httpsState.RecordTransportFailure(wasHttp3: true, triggeredFallback: true);
             Assert.True(httpsState.IsInH3Cooldown);
+            Assert.True(httpsState.IsH3CircuitOpen);
             Assert.IsType<PeerEndpointState.Http2Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
 
-            // 探测恢复成功后解除冷却
-            httpsState.RecordRequestOutcome(HttpVersion.Version30, 125, isProbe: true);
+            // 探测恢复成功后解除冷却与熔断
+            httpsState.RecordProbeOutcome(HttpVersion.Version30, 125);
             Assert.False(httpsState.IsInH3Cooldown);
+            Assert.False(httpsState.IsH3CircuitOpen);
             Assert.IsType<PeerEndpointState.Http3Transport>(httpsState.ChooseTransport(PeerTransportMode.Auto).Value);
         }
+    }
+
+    [Fact]
+    public void PeerEndpointState_DetectsJitterIntermittentLossAndBurstThrottling()
+    {
+        if (!QuicConnection.IsSupported)
+            return;
+
+        // 1. 剧烈抖动（平均 RTT 相近但 80ms <-> 260ms 抖动）应触发降级，稳定后恢复
+        var jitterState = new PeerEndpointState("https://us-jitter.example.com", supportsHttps: true);
+        for (var i = 0; i < 6; i++)
+            jitterState.RecordProbeOutcome(HttpVersion.Version20, 150);
+        for (var i = 0; i < 8; i++)
+            jitterState.RecordProbeOutcome(HttpVersion.Version30, i % 2 == 0 ? 80 : 260);
+        Assert.True(jitterState.EwmaH3JitterMs > 100);
+        Assert.True(jitterState.IsH3DegradedByRtt);
+        Assert.IsType<PeerEndpointState.Http2Transport>(jitterState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+        for (var i = 0; i < 16; i++)
+            jitterState.RecordProbeOutcome(HttpVersion.Version30, 145);
+        Assert.False(jitterState.IsH3DegradedByRtt);
+        Assert.IsType<PeerEndpointState.Http3Transport>(jitterState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+        // 2. 间歇性 20% 探针丢包（未达连续 3 次失败）也应通过滑窗丢包率降级 H2，恢复后切回 H3
+        var lossState = new PeerEndpointState("https://us-loss.example.com", supportsHttps: true);
+        for (var i = 0; i < 6; i++)
+            lossState.RecordProbeOutcome(HttpVersion.Version20, 140);
+        lossState.RecordProbeOutcome(HttpVersion.Version30, 140);
+        lossState.RecordTransportFailure(wasHttp3: true, isProbe: true);
+        lossState.RecordProbeOutcome(HttpVersion.Version30, 140);
+        lossState.RecordProbeOutcome(HttpVersion.Version30, 140);
+        lossState.RecordTransportFailure(wasHttp3: true, isProbe: true);
+        lossState.RecordProbeOutcome(HttpVersion.Version30, 140);
+        Assert.False(lossState.IsH3CircuitOpen);
+        Assert.True(lossState.H3ProbeLossRate >= 0.20);
+        Assert.True(lossState.IsH3DegradedByLoss);
+        Assert.IsType<PeerEndpointState.Http2Transport>(lossState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+        for (var i = 0; i < 9; i++)
+            lossState.RecordProbeOutcome(HttpVersion.Version30, 140);
+        Assert.True(lossState.H3ProbeLossRate <= 0.10);
+        Assert.False(lossState.IsH3DegradedByLoss);
+        Assert.IsType<PeerEndpointState.Http3Transport>(lossState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+        // 3. 小包 RTT 相同但 32KB 突发测速被运营商 UDP 限速时降级 H2，突发恢复后切回 H3
+        var burstState = new PeerEndpointState("https://us-burst.example.com", supportsHttps: true);
+        burstState.RecordProbeOutcome(HttpVersion.Version20, 140);
+        burstState.RecordProbeOutcome(HttpVersion.Version30, 140);
+        burstState.RecordBurstProbeOutcome(HttpVersion.Version20, 160);
+        burstState.RecordBurstProbeOutcome(HttpVersion.Version30, 420);
+        Assert.True(burstState.IsH3DegradedByBurst);
+        Assert.IsType<PeerEndpointState.Http2Transport>(burstState.ChooseTransport(PeerTransportMode.Auto).Value);
+
+        for (var i = 0; i < 6; i++)
+            burstState.RecordBurstProbeOutcome(HttpVersion.Version30, 165);
+        Assert.False(burstState.IsH3DegradedByBurst);
+        Assert.IsType<PeerEndpointState.Http3Transport>(burstState.ChooseTransport(PeerTransportMode.Auto).Value);
+    }
+
+    [Fact]
+    public async Task PeerTransportInvoker_PostFallbackBeforeBodyReadExactH3AndMultiLaneH2RoundRobin()
+    {
+        if (!QuicConnection.IsSupported)
+            return;
+
+        var ct = TestContext.Current.CancellationToken;
+        PeerAccelerationTelemetry.ResetForTesting();
+        var endpoint = new Uri("https://us-fallback-test.example.com/v1/chat/completions");
+        var state = PeerAccelerationTelemetry.GetOrCreate(endpoint);
+
+        // 先通过探针确认对端支持 H3：出站 H3 应自动升级为 RequestVersionExact 避开 Alt-Svc 静默降级
+        state.RecordProbeOutcome(HttpVersion.Version20, 140);
+        state.RecordProbeOutcome(HttpVersion.Version30, 135);
+        Assert.True(state.HasConfirmedHttp3);
+
+        HttpVersionPolicy? seenH3Policy = null;
+        var h3FailBeforeRead = true;
+        var h3Handler = new DelegateHttpMessageHandler(async (req, token) =>
+        {
+            seenH3Policy = req.VersionPolicy;
+            if (h3FailBeforeRead)
+                throw new HttpRequestException("simulated QUIC handshake failure");
+
+            // 模拟建连已成功并已消费部分/全部请求体后中途断开：此时不可重复回退非幂等 POST
+            if (req.Content is not null)
+                _ = await req.Content.ReadAsByteArrayAsync(token);
+            throw new HttpRequestException("simulated mid-stream H3 disconnect");
+        });
+
+        var laneHits = new int[3];
+        var h2Handlers = Enumerable.Range(0, 3).Select(idx => new DelegateHttpMessageHandler(async (req, token) =>
+        {
+            Interlocked.Increment(ref laneHits[idx]);
+            var body = req.Content is not null ? await req.Content.ReadAsStringAsync(token) : string.Empty;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Version = HttpVersion.Version20,
+                Content = new StringContent($"lane={idx};body={body}", Encoding.UTF8, "text/plain")
+            };
+        })).ToArray<HttpMessageHandler>();
+
+        using var invoker = PeerForwarderHttpClientFactory.CreateInvokerForTesting(h3Handler, h2Handlers, PeerTransportMode.Auto);
+
+        // 场景 1：POST 在 QUIC 建连前失败（请求体 0 字节消费）→ 应 100% 安全回退 H2 且完整送达 POST Body
+        using (var postReq = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent("{\"model\":\"gpt\"}", Encoding.UTF8, "application/json")
+        })
+        {
+            using var resp = await invoker.SendAsync(postReq, ct);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            Assert.Equal(HttpVersionPolicy.RequestVersionExact, seenH3Policy);
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            Assert.Contains("body={\"model\":\"gpt\"}", text);
+        }
+        Assert.Equal(1, state.ToDto().Fallbacks);
+
+        // 场景 2：POST 在请求体已开始消费后断连 → 严禁回退重放，必须直接抛出异常
+        h3FailBeforeRead = false;
+        using (var postReq2 = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent("{\"non_idempotent\":true}", Encoding.UTF8, "application/json")
+        })
+        {
+            await Assert.ThrowsAsync<HttpRequestException>(() => invoker.SendAsync(postReq2, ct));
+        }
+
+        // 场景 3：H2 模式下多分片轮询，所有 3 条物理分片均应均匀分担请求
+        using var h2OnlyInvoker = PeerForwarderHttpClientFactory.CreateInvokerForTesting(
+            h3Handler,
+            h2Handlers,
+            PeerTransportMode.Http2KeepAlive);
+        Array.Clear(laneHits);
+        for (var i = 0; i < 6; i++)
+        {
+            using var getReq = new HttpRequestMessage(HttpMethod.Get, endpoint);
+            using var resp = await h2OnlyInvoker.SendAsync(getReq, ct);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        }
+
+        Assert.All(laneHits, hits => Assert.Equal(2, hits));
     }
 
     [Fact]
@@ -271,8 +433,8 @@ public sealed class PeerAccelerationTests
         var fastUri = new Uri("https://us-fast.example.com");
         var slowUri = new Uri("https://us-slow.example.com");
 
-        PeerAccelerationTelemetry.GetOrCreate(fastUri).RecordRequestOutcome(HttpVersion.Version20, 135);
-        PeerAccelerationTelemetry.GetOrCreate(slowUri).RecordRequestOutcome(HttpVersion.Version20, 320);
+        PeerAccelerationTelemetry.GetOrCreate(fastUri).RecordProbeOutcome(HttpVersion.Version20, 135);
+        PeerAccelerationTelemetry.GetOrCreate(slowUri).RecordProbeOutcome(HttpVersion.Version20, 320);
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -476,6 +638,14 @@ public sealed class PeerAccelerationTests
                 Assert.Equal(HttpStatusCode.LoopDetected, resp.StatusCode);
             }
 
+            // 探测前仅有业务代理流量：请求计数应累计，但纯网络 RTT 指标不应被业务 TTFB 污染
+            var preProbeMetric = Assert.Single(
+                PeerAccelerationTelemetry.GetSnapshot(),
+                m => m.Endpoint == PeerAccelerationTelemetry.NormalizeOrigin(new Uri(usUrl)));
+            Assert.True(preProbeMetric.TotalRequests >= 5);
+            Assert.Null(preProbeMetric.Http2RttMs);
+            Assert.Null(preProbeMetric.Http3RttMs);
+
             // 场景 G：一键探测端点（正确密钥成功 + 错误密钥 401 失败）
             var okProbe = await PeerWarmupBackgroundService.ProbeAsync(
                 new PeerProbeRequest { Target = usUrl, Secret = TestSecret },
@@ -492,10 +662,45 @@ public sealed class PeerAccelerationTests
             Assert.False(badProbe.Success);
             Assert.False(badProbe.AuthVerified);
 
-            // 遥测应已记录加速请求与跨洋双向压缩节省统计
+            // 场景 H：突发吞吐探测端点（/?bytes=32768 返回精确 32KB；超限自动截断到 MaxPingBurstBytes）
+            var keyForBurst = Encoding.UTF8.GetBytes(TestSecret);
+            var burstNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var usUri = new Uri(usUrl);
+            var burstHost = usUri.IsDefaultPort ? usUri.Host : $"{usUri.Host}:{usUri.Port}";
+            var burstAuth = PeerProtocol.SignRequest(keyForBurst, burstNow, 1, PeerFlags.None,
+                ReadOnlySpan<char>.Empty, burstHost, "GET", PeerProtocol.PingPath);
+
+            using (var burstReq = new HttpRequestMessage(HttpMethod.Get, $"{PeerProtocol.PingPath}?bytes=32768"))
+            {
+                burstReq.Headers.TryAddWithoutValidation(PeerProtocol.ProtoHeader, PeerProtocol.ProtocolVersion);
+                burstReq.Headers.TryAddWithoutValidation(PeerProtocol.HopHeader, "1");
+                burstReq.Headers.TryAddWithoutValidation(PeerProtocol.FlagsHeader, PeerProtocol.FormatFlags(PeerFlags.None));
+                burstReq.Headers.TryAddWithoutValidation(PeerProtocol.AuthHeader, burstAuth);
+
+                using var burstResp = await usDirectClient.SendAsync(burstReq, ct);
+                Assert.Equal(HttpStatusCode.OK, burstResp.StatusCode);
+                var burstBytes = await burstResp.Content.ReadAsByteArrayAsync(ct);
+                Assert.Equal(32768, burstBytes.Length);
+            }
+
+            using (var clampedReq = new HttpRequestMessage(HttpMethod.Get, $"{PeerProtocol.PingPath}?bytes=999999"))
+            {
+                clampedReq.Headers.TryAddWithoutValidation(PeerProtocol.ProtoHeader, PeerProtocol.ProtocolVersion);
+                clampedReq.Headers.TryAddWithoutValidation(PeerProtocol.HopHeader, "1");
+                clampedReq.Headers.TryAddWithoutValidation(PeerProtocol.FlagsHeader, PeerProtocol.FormatFlags(PeerFlags.None));
+                clampedReq.Headers.TryAddWithoutValidation(PeerProtocol.AuthHeader, burstAuth);
+
+                using var clampedResp = await usDirectClient.SendAsync(clampedReq, ct);
+                Assert.Equal(HttpStatusCode.OK, clampedResp.StatusCode);
+                var clampedBytes = await clampedResp.Content.ReadAsByteArrayAsync(ct);
+                Assert.Equal(PeerProtocol.MaxPingBurstBytes, clampedBytes.Length);
+            }
+
+            // 遥测应已记录纯探针 RTT、加速请求与跨洋双向压缩节省统计
             var metrics = PeerAccelerationTelemetry.GetSnapshot();
             var usMetric = Assert.Single(metrics, m => m.Endpoint == PeerAccelerationTelemetry.NormalizeOrigin(new Uri(usUrl)));
             Assert.True(usMetric.TotalRequests >= 5);
+            Assert.NotNull(usMetric.Http2RttMs);
             Assert.True(usMetric.CompressedRequestBytesIn > usMetric.CompressedRequestBytesOut);
             Assert.True(usMetric.CompressedResponseBytesIn > usMetric.CompressedResponseBytesOut,
                 $"Response compression stats mismatch: in={usMetric.CompressedResponseBytesIn}, out={usMetric.CompressedResponseBytesOut}, reqIn={usMetric.CompressedRequestBytesIn}, reqOut={usMetric.CompressedRequestBytesOut}, totalReq={usMetric.TotalRequests}, endpoints={string.Join(',', metrics.Select(m => m.Endpoint))}");
@@ -680,5 +885,14 @@ public sealed class PeerAccelerationTests
     {
         return app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+    }
+
+    private sealed class DelegateHttpMessageHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
     }
 }
